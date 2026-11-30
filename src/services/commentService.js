@@ -596,6 +596,9 @@ async function getThreadedComments(db, cardId) {
     root.reply_count = threadReplies.length;
   }
 
+  // Latest top-level comments on top (replies inside each thread remain chronological)
+  rootComments.reverse();
+
   return {
     comments: rootComments,
     total_count: commentRows.length
