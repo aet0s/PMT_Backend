@@ -452,9 +452,9 @@ router.post('/', requireAuth, requirePermission('task.create'), validate(createC
          todo_at, in_progress_at, review_at, is_complete, completed_at, completed_by
        ) VALUES (
          ?, ?, ?, ?, COALESCE(?, NOW()), ?, ?,
-         IF(? = 'todo', NOW(), NULL),
-         IF(? = 'in_progress', NOW(), NULL),
-         IF(? = 'review', NOW(), NULL),
+         IF(? IN ('todo', 'in_progress', 'review', 'done'), NOW(), NULL),
+         IF(? IN ('in_progress', 'review', 'done'), NOW(), NULL),
+         IF(? IN ('review', 'done'), NOW(), NULL),
          IF(? = 'done', 1, 0),
          IF(? = 'done', NOW(), NULL),
          IF(? = 'done', ?, NULL)
@@ -745,6 +745,7 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
           updates.push('in_progress_at = NULL');
           updates.push('review_at = NULL');
         } else if (targetStage === 'in_progress') {
+          updates.push('todo_at = COALESCE(todo_at, created_at, NOW())');
           if (sourceStage === 'review' || sourceStage === 'done') {
             // Moving back from Review/Done to In Progress resets Review date
             updates.push('review_at = NULL');
@@ -753,7 +754,13 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
             updates.push('in_progress_at = NOW()');
           }
         } else if (targetStage === 'review') {
+          updates.push('todo_at = COALESCE(todo_at, created_at, NOW())');
+          updates.push('in_progress_at = COALESCE(in_progress_at, NOW())');
           updates.push('review_at = NOW()');
+        } else if (targetStage === 'done') {
+          updates.push('todo_at = COALESCE(todo_at, created_at, NOW())');
+          updates.push('in_progress_at = COALESCE(in_progress_at, NOW())');
+          updates.push('review_at = COALESCE(review_at, NOW())');
         }
       }
     }

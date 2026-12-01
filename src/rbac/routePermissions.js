@@ -211,6 +211,7 @@ const ROUTE_PERMISSIONS = new Map([
   ['PATCH /api/notifications/:id/unread',   { selfScoped: 'notification.manage_own — user marks their own notification unread',  scope: 'company' }],
   ['PATCH /api/notifications/read-all',     { selfScoped: 'notification.manage_own — user marks all their notifications read',   scope: 'company' }],
   ['PATCH /api/notifications/board/:id/read-all', { selfScoped: 'notification.manage_own — user marks board notifications read', scope: 'company' }],
+  ['PATCH /api/notifications/card/:id/read-all',  { selfScoped: 'notification.manage_own — user marks card notifications read',  scope: 'company' }],
   ['DELETE /api/notifications/:id',         { selfScoped: 'notification.manage_own — user deletes their own notification',       scope: 'company' }],
   ['DELETE /api/notifications/clear/read',  { selfScoped: 'notification.manage_own — user clears all read notifications',        scope: 'company' }],
 

@@ -1823,6 +1823,15 @@ registerOperation('notifications.board_mark_all_read', {
   }
 });
 
+registerOperation('notifications.card_mark_all_read', {
+  schema: z.object({
+    card_id: z.coerce.number().positive()
+  }).passthrough(),
+  handler: async (ctx, data) => {
+    return await dispatchInternal(ctx, { method: 'PATCH', url: `/api/notifications/card/${data.card_id}/read-all` });
+  }
+});
+
 registerOperation('notifications.delete', {
   schema: z.object({
     notification_id: z.coerce.number().positive()

@@ -215,10 +215,26 @@ router.get('/summary', requireAuth, requirePermission('notification.view_own'), 
       perWorkspace[r.workspace_id] = Number(r.count);
     }
 
+    // Per-card unread breakdown
+    const cardRows = await req.db.query(
+      `SELECT n.card_id, COUNT(*) as count
+       FROM notifications n
+       WHERE ${accessFilter.clause} AND n.is_read = 0 AND n.card_id IS NOT NULL
+       GROUP BY n.card_id`,
+      accessFilter.params
+    );
+    const perCard = {};
+    for (const r of cardRows) {
+      perCard[r.card_id] = Number(r.count);
+    }
+
     return res.json({
       unread_total: unreadTotal,
       per_board: perBoard,
-      per_workspace: perWorkspace
+      by_board: perBoard,
+      per_workspace: perWorkspace,
+      per_card: perCard,
+      by_card: perCard
     });
   } catch (err) {
     next(err);
@@ -495,6 +511,41 @@ router.patch('/board/:id/read-all', requireAuth, requirePermission('notification
     await req.db.execute(sql, params);
 
     return res.json({ message: 'Board notifications marked as read' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/notifications/card/:id/read-all (Mark all unread notifications for a card as read)
+router.patch('/card/:id/read-all', requireAuth, requirePermission('notification.manage_own'), async (req, res, next) => {
+  const cardId = Number(req.params.id);
+  if (!cardId || isNaN(cardId)) {
+    return res.status(400).json({ error: { message: 'Invalid card ID', code: 'BAD_REQUEST' } });
+  }
+
+  try {
+    const { userHasPermission } = require('../middleware/permissions');
+    const cRows = await req.db.query(
+      `SELECT c.id, l.board_id, b.workspace_id
+       FROM cards c
+       JOIN lists l ON c.list_id = l.id
+       JOIN boards b ON l.board_id = b.id
+       WHERE c.id = ?`,
+      [cardId]
+    );
+    if (cRows.length === 0) {
+      return res.status(404).json({ error: { message: 'Card not found', code: 'NOT_FOUND' } });
+    }
+    const canView = await userHasPermission(req.user.id, cRows[0].workspace_id, 'task.view', req.db, cRows[0].board_id);
+    if (!canView) {
+      return res.status(403).json({ error: { message: 'Access denied: You do not have permission to view this card', code: 'FORBIDDEN' } });
+    }
+
+    const accessFilter = getReadTimeAccessFilter(req.user.id);
+    const sql = `UPDATE notifications n SET n.is_read = 1 WHERE ${accessFilter.clause} AND n.is_read = 0 AND n.card_id = ?`;
+    await req.db.execute(sql, [...accessFilter.params, cardId]);
+
+    return res.json({ message: 'Card notifications marked as read', card_id: cardId, board_id: cRows[0].board_id });
   } catch (err) {
     next(err);
   }
