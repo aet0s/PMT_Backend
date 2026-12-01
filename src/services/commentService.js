@@ -525,7 +525,17 @@ async function getThreadedComments(db, cardId) {
             u.name as author_name, u.avatar_url as author_avatar, u.email as author_email
      FROM comments c
      JOIN users u ON c.user_id = u.id
-     WHERE c.card_id = ? AND c.deleted_at IS NULL
+     WHERE c.card_id = ?
+       AND (
+         c.deleted_at IS NULL
+         OR (
+           c.parent_comment_id IS NULL
+           AND EXISTS (
+             SELECT 1 FROM comments r
+             WHERE r.root_comment_id = c.id AND r.deleted_at IS NULL
+           )
+         )
+       )
      ORDER BY c.created_at ASC`,
     [cardId]
   );
@@ -558,21 +568,30 @@ async function getThreadedComments(db, cardId) {
   // Author lookup map for resolving reply_to_author_name
   const authorMap = new Map();
   for (const c of commentRows) {
-    authorMap.set(Number(c.id), c.author_name);
+    authorMap.set(Number(c.id), c.deleted_at ? null : c.author_name);
   }
 
   const rootComments = [];
   const repliesByRootId = new Map();
+  let activeCount = 0;
 
   for (const row of commentRows) {
+    const isDeleted = Boolean(row.deleted_at);
+    if (!isDeleted) activeCount++;
+
     const item = {
       ...row,
       id: Number(row.id),
       card_id: Number(row.card_id),
       user_id: Number(row.user_id),
+      is_deleted: isDeleted,
+      body: isDeleted ? '' : row.body,
+      author_name: isDeleted ? null : row.author_name,
+      author_avatar: isDeleted ? null : row.author_avatar,
+      author_email: isDeleted ? null : row.author_email,
       parent_comment_id: row.parent_comment_id ? Number(row.parent_comment_id) : null,
       root_comment_id: row.root_comment_id ? Number(row.root_comment_id) : null,
-      mentions: mentionMap.get(row.id) || [],
+      mentions: isDeleted ? [] : (mentionMap.get(row.id) || []),
       parent_author_name: row.parent_comment_id ? (authorMap.get(Number(row.parent_comment_id)) || null) : null
     };
 
@@ -601,7 +620,7 @@ async function getThreadedComments(db, cardId) {
 
   return {
     comments: rootComments,
-    total_count: commentRows.length
+    total_count: activeCount
   };
 }
 
@@ -632,6 +651,22 @@ async function editComment(db, { commentId, userId, body, originId = null, tenan
     throw err;
   }
   const comment = comRows[0];
+
+  if (Number(comment.user_id) !== Number(userId)) {
+    const err = new Error('You can only edit your own comments');
+    err.status = 403;
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+
+  const EDIT_WINDOW_MS = 15 * 60 * 1000;
+  const createdMs = new Date(comment.created_at).getTime();
+  if (!Number.isFinite(createdMs) || Date.now() - createdMs > EDIT_WINDOW_MS) {
+    const err = new Error('Comments can only be edited within 15 minutes of posting');
+    err.status = 403;
+    err.code = 'EDIT_WINDOW_EXPIRED';
+    throw err;
+  }
 
   // Extract and validate any new mentions
   const extractedIds = extractMentionedUserIds(body);
@@ -699,12 +734,59 @@ async function deleteComment(db, { commentId, userId, originId = null, tenantId 
   }
   const comment = comRows[0];
 
+  if (Number(comment.user_id) !== Number(userId)) {
+    const err = new Error('You can only edit your own comments');
+    err.status = 403;
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+
+  const EDIT_WINDOW_MS = 15 * 60 * 1000;
+  const createdMs = new Date(comment.created_at).getTime();
+  if (!Number.isFinite(createdMs) || Date.now() - createdMs > EDIT_WINDOW_MS) {
+    const err = new Error('Comments can only be edited within 15 minutes of posting');
+    err.status = 403;
+    err.code = 'EDIT_WINDOW_EXPIRED';
+    throw err;
+  }
+
+  let softDeleted = false;
   await db.transaction(async (tx) => {
-    // If root comment is deleted, also delete all replies to it
-    if (!comment.parent_comment_id) {
-      await tx.execute('DELETE FROM comments WHERE root_comment_id = ?', [commentId]);
+    const isRoot = !comment.parent_comment_id;
+    let activeRepliesCount = 0;
+    if (isRoot) {
+      const repRows = await tx.query(
+        'SELECT COUNT(*) AS cnt FROM comments WHERE root_comment_id = ? AND id != ? AND deleted_at IS NULL',
+        [commentId, commentId]
+      );
+      activeRepliesCount = Number(repRows[0]?.cnt || 0);
     }
-    await tx.execute('DELETE FROM comments WHERE id = ?', [commentId]);
+
+    if (isRoot && activeRepliesCount > 0) {
+      // Preserve the reply thread below by soft-deleting only this comment
+      softDeleted = true;
+      await tx.execute('DELETE FROM comment_mentions WHERE comment_id = ?', [commentId]);
+      await tx.execute(
+        'UPDATE comments SET deleted_at = CURRENT_TIMESTAMP(3), body = ? WHERE id = ?',
+        ['', commentId]
+      );
+    } else {
+      await tx.execute('DELETE FROM comments WHERE id = ?', [commentId]);
+
+      // If this was the last active reply under a soft-deleted root, clean up that tombstone too
+      if (!isRoot && comment.root_comment_id) {
+        const remaining = await tx.query(
+          'SELECT COUNT(*) AS cnt FROM comments WHERE root_comment_id = ? AND deleted_at IS NULL',
+          [comment.root_comment_id]
+        );
+        if (Number(remaining[0]?.cnt || 0) === 0) {
+          await tx.execute(
+            'DELETE FROM comments WHERE id = ? AND deleted_at IS NOT NULL',
+            [comment.root_comment_id]
+          );
+        }
+      }
+    }
 
     await logActivity(comment.board_id, comment.card_id, userId, 'deleted_comment', {
       comment_id: commentId,
@@ -753,6 +835,7 @@ async function deleteComment(db, { commentId, userId, originId = null, tenantId 
     {
       cardId: comment.card_id,
       commentId: Number(commentId),
+      softDeleted,
       rootCommentId: comment.root_comment_id ? Number(comment.root_comment_id) : Number(commentId),
       parentCommentId: comment.parent_comment_id ? Number(comment.parent_comment_id) : null
     },
