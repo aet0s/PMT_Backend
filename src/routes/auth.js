@@ -1173,6 +1173,11 @@ async function handleUserLoginVerification(db, user, password, req, tenant = nul
     metadata: { sessionId: session.sessionId }
   });
 
+  const { isCompanyOwner } = require('../utils/syncCompanyOwners');
+  const isCo = await isCompanyOwner(db, user.id).catch(() => false);
+  const isTenantOwner = Boolean(tenant && Number(tenant.owner_id) === Number(user.id));
+  const isOwner = Boolean(isCo || isTenantOwner);
+
   return {
     requires_2fa: false,
     user: {
@@ -1184,7 +1189,9 @@ async function handleUserLoginVerification(db, user, password, req, tenant = nul
       locale: user.locale || 'en',
       created_at: user.created_at,
       must_change_password: !!user.must_change_password,
-      totp_enabled: !!user.totp_enabled
+      totp_enabled: !!user.totp_enabled,
+      is_company_owner: isOwner,
+      is_owner: isOwner
     },
     tenant: tenant || null,
     token: session.accessToken,
@@ -1491,6 +1498,11 @@ router.post('/2fa/verify-login', authRateLimiter, validate(verifyLogin2FaSchema)
       metadata: { sessionId: session.sessionId, usedRecoveryCode: isRecoveryCode }
     });
 
+    const { isCompanyOwner } = require('../utils/syncCompanyOwners');
+    const isCo = await isCompanyOwner(req.db, user.id).catch(() => false);
+    const isTenantOwner = Boolean(tenant && Number(tenant.owner_id) === Number(user.id));
+    const isOwner = Boolean(isCo || isTenantOwner);
+
     return res.json({
       user: {
         id: user.id,
@@ -1501,7 +1513,9 @@ router.post('/2fa/verify-login', authRateLimiter, validate(verifyLogin2FaSchema)
         locale: user.locale || 'en',
         created_at: user.created_at,
         must_change_password: !!user.must_change_password,
-        totp_enabled: true
+        totp_enabled: true,
+        is_company_owner: isOwner,
+        is_owner: isOwner
       },
       tenant,
       token: session.accessToken,
@@ -2647,6 +2661,11 @@ router.get('/me', requireAuth, async (req, res, next) => {
       return res.status(404).json({ error: { message: 'User not found', code: 'NOT_FOUND' } });
     }
     const user = userRes[0];
+    const { isCompanyOwner } = require('../utils/syncCompanyOwners');
+    const isCo = await isCompanyOwner(req.db, user.id).catch(() => false);
+    const isTenantOwner = Boolean(req.tenant && Number(req.tenant.owner_id) === Number(user.id));
+    const isOwner = Boolean(isCo || isTenantOwner);
+
     return res.json({
       user: {
         id: user.id,
@@ -2657,6 +2676,8 @@ router.get('/me', requireAuth, async (req, res, next) => {
         locale: user.locale || 'en',
         must_change_password: !!user.must_change_password,
         totp_enabled: !!user.totp_enabled,
+        is_company_owner: isOwner,
+        is_owner: isOwner,
         created_at: user.created_at
       },
       tenant: req.tenant || null

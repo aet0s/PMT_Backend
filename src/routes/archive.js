@@ -317,6 +317,7 @@ router.get('/', requireAuth, requirePermission('archive.view'), async (req, res,
     // Fetch paginated cards with summary counts
     const cardsSql = `
       SELECT DISTINCT c.id, c.list_id, c.title, c.description, c.due_date, c.start_date,
+             c.todo_at, c.in_progress_at, c.review_at,
              c.is_complete, c.completed_at, c.created_at,
              l.name as list_name, b.id as board_id, b.name as board_name,
              w.id as workspace_id, w.name as workspace_name,

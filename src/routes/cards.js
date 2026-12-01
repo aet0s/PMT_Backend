@@ -20,6 +20,21 @@ const auditService = require('../services/audit');
 
 const router = express.Router();
 
+/**
+ * Classifies a board list into one of the 4 workflow stages:
+ * 'todo' | 'in_progress' | 'review' | 'done' | null
+ */
+function classifyListStage(list) {
+  if (!list) return null;
+  if (list.is_done_list) return 'done';
+  const name = String(list.name || '').trim().toLowerCase();
+  if (['to do', 'todo', 'to-do', 'backlog'].includes(name)) return 'todo';
+  if (['in progress', 'in-progress', 'doing', 'wip'].includes(name)) return 'in_progress';
+  if (['review', 'in review', 'in-review', 'qa'].includes(name)) return 'review';
+  if (['done', 'completed', 'finished', 'closed'].includes(name)) return 'done';
+  return null;
+}
+
 async function checkIsManagerOrOwner(db, userId, workspaceId = null, boardId = null, tenant = null) {
   if (!userId) return false;
 
@@ -364,11 +379,12 @@ router.post('/', requireAuth, requirePermission('task.create'), validate(createC
   const originId = req.headers['x-origin-id'];
 
   try {
-    const listRes = await req.db.query('SELECT board_id, name FROM lists WHERE id = ?', [list_id]);
+    const listRes = await req.db.query('SELECT board_id, name, is_done_list FROM lists WHERE id = ?', [list_id]);
     if (listRes.length === 0) {
       return res.status(404).json({ error: { message: 'List not found', code: 'NOT_FOUND' } });
     }
     const boardId = listRes[0].board_id;
+    const initialStage = classifyListStage(listRes[0]);
 
     if (position === undefined) {
       const maxPosRes = await req.db.query(
@@ -431,8 +447,22 @@ router.post('/', requireAuth, requirePermission('task.create'), validate(createC
     const cleanDescription = sanitizeDescription(description);
 
     const cardExec = await req.db.execute(
-      'INSERT INTO cards (list_id, title, description, position, start_date, due_date, created_by) VALUES (?, ?, ?, ?, COALESCE(?, NOW()), ?, ?)',
-      [list_id, title, cleanDescription, position, formattedStartDate, formattedDueDate, req.user.id]
+      `INSERT INTO cards (
+         list_id, title, description, position, start_date, due_date, created_by,
+         todo_at, in_progress_at, review_at, is_complete, completed_at, completed_by
+       ) VALUES (
+         ?, ?, ?, ?, COALESCE(?, NOW()), ?, ?,
+         IF(? = 'todo', NOW(), NULL),
+         IF(? = 'in_progress', NOW(), NULL),
+         IF(? = 'review', NOW(), NULL),
+         IF(? = 'done', 1, 0),
+         IF(? = 'done', NOW(), NULL),
+         IF(? = 'done', ?, NULL)
+       )`,
+      [
+        list_id, title, cleanDescription, position, formattedStartDate, formattedDueDate, req.user.id,
+        initialStage, initialStage, initialStage, initialStage, initialStage, initialStage, req.user.id
+      ]
     );
     const cardId = cardExec.insertId;
 
@@ -702,6 +732,28 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
               }
             });
           }
+        }
+      }
+
+      // Stage timestamp tracking & strict backward-move reset rules
+      if (targetList && Number(oldCard.list_id) !== Number(list_id)) {
+        const targetStage = classifyListStage(targetList);
+        const sourceStage = classifyListStage({ name: oldCard.list_name, is_done_list: oldCard.is_done_list });
+
+        if (targetStage === 'todo') {
+          updates.push('todo_at = NOW()');
+          updates.push('in_progress_at = NULL');
+          updates.push('review_at = NULL');
+        } else if (targetStage === 'in_progress') {
+          if (sourceStage === 'review' || sourceStage === 'done') {
+            // Moving back from Review/Done to In Progress resets Review date
+            updates.push('review_at = NULL');
+            updates.push('in_progress_at = COALESCE(in_progress_at, NOW())');
+          } else {
+            updates.push('in_progress_at = NOW()');
+          }
+        } else if (targetStage === 'review') {
+          updates.push('review_at = NOW()');
         }
       }
     }

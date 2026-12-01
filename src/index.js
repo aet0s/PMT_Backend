@@ -217,7 +217,7 @@ app.get(['/keys/server-public.pem', '/api/public-key'], (req, res) => {
     if (activeKey && activeKey.keyObject) {
       const pubPem = crypto.createPublicKey(activeKey.keyObject).export({ type: 'spki', format: 'pem' });
       res.setHeader('Content-Type', 'application/x-pem-file');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       return res.send(pubPem);
     }
   } catch (_) { }
@@ -236,7 +236,7 @@ app.get(['/keys/server-public.pem', '/api/public-key'], (req, res) => {
   for (const pubPath of candidatePubs) {
     if (fs.existsSync(pubPath)) {
       res.setHeader('Content-Type', 'application/x-pem-file');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       return res.sendFile(pubPath);
     }
   }
