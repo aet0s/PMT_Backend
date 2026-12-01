@@ -26,12 +26,11 @@ const router = express.Router();
  */
 function classifyListStage(list) {
   if (!list) return null;
-  if (list.is_done_list) return 'done';
   const name = String(list.name || '').trim().toLowerCase();
   if (['to do', 'todo', 'to-do', 'backlog'].includes(name)) return 'todo';
   if (['in progress', 'in-progress', 'doing', 'wip'].includes(name)) return 'in_progress';
   if (['review', 'in review', 'in-review', 'qa'].includes(name)) return 'review';
-  if (['done', 'completed', 'finished', 'closed'].includes(name)) return 'done';
+  if (list.is_done_list || ['done', 'completed', 'finished', 'closed'].includes(name)) return 'done';
   return null;
 }
 
@@ -714,7 +713,8 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
       const tlRes = await req.db.query('SELECT * FROM lists WHERE id = ?', [list_id]);
       targetList = tlRes[0] || null;
       if (targetList) {
-        isTargetDone = Boolean(targetList.is_done_list || ['done', 'completed', 'finished', 'closed', 'archive', 'archived'].includes(String(targetList.name || '').trim().toLowerCase()));
+        const targetStage = classifyListStage(targetList);
+        isTargetDone = targetStage === 'done' || ['archive', 'archived'].includes(String(targetList.name || '').trim().toLowerCase());
       }
 
       if (isTargetDone && Number(oldCard.list_id) !== Number(list_id)) {
