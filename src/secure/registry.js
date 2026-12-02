@@ -1740,6 +1740,13 @@ registerOperation('notifications.list', {
   }
 });
 
+registerOperation('notifications.mentions', {
+  schema: z.object({}).passthrough(),
+  handler: async (ctx, data) => {
+    return await dispatchInternal(ctx, { method: 'GET', url: '/api/notifications/mentions', query: data });
+  }
+});
+
 registerOperation('notifications.summary', {
   schema: z.object({}).passthrough(),
   handler: async (ctx, data) => {

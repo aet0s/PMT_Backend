@@ -246,6 +246,7 @@ router.get('/:id', requireAuth, requirePermission('project.view'), async (req, r
     let cardMembersMap = {};
     let cardChecklistsMap = {};
     let cardCommentsMap = {};
+    let cardMentionedUserIdsMap = {};
     let cardAttachmentsMap = {};
 
     if (listIds.length > 0) {
@@ -337,13 +338,26 @@ router.get('/:id', requireAuth, requirePermission('project.view'), async (req, r
           `SELECT com.id, com.card_id, com.user_id, com.body, com.created_at, u.name as author_name, u.avatar_url as author_avatar
            FROM comments com
            JOIN users u ON com.user_id = u.id
-           WHERE com.card_id IN (?)
+           WHERE com.card_id IN (?) AND com.deleted_at IS NULL
            ORDER BY com.created_at ASC`,
           [cardIds]
         );
         comRes.forEach((row) => {
           if (!cardCommentsMap[row.card_id]) cardCommentsMap[row.card_id] = [];
           cardCommentsMap[row.card_id].push(row);
+        });
+
+        // Fetch Card Comment Mentions (distinct mentioned user IDs per card)
+        const mentionRes = await req.db.query(
+          `SELECT DISTINCT com.card_id, cm.mentioned_user_id
+           FROM comment_mentions cm
+           JOIN comments com ON cm.comment_id = com.id
+           WHERE com.card_id IN (?) AND com.deleted_at IS NULL`,
+          [cardIds]
+        );
+        mentionRes.forEach((row) => {
+          if (!cardMentionedUserIdsMap[row.card_id]) cardMentionedUserIdsMap[row.card_id] = [];
+          cardMentionedUserIdsMap[row.card_id].push(Number(row.mentioned_user_id));
         });
 
         // Fetch Attachments
@@ -404,6 +418,7 @@ router.get('/:id', requireAuth, requirePermission('project.view'), async (req, r
         members: cardMembersMap[c.id] || [],
         checklists: Object.values(cardChecklistsMap[c.id] || {}),
         comments: cardCommentsMap[c.id] || [],
+        mentioned_user_ids: cardMentionedUserIdsMap[c.id] || [],
         attachments: cardAttachmentsMap[c.id] || [],
         comments_count: (cardCommentsMap[c.id] || []).length
       };

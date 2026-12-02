@@ -177,6 +177,163 @@ router.get('/', requireAuth, requirePermission('notification.view_own'), async (
   }
 });
 
+// GET /api/notifications/mentions (Persistent mentioned cards backed by comment_mentions)
+router.get('/mentions', requireAuth, requirePermission('notification.view_own'), async (req, res, next) => {
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '20', 10)));
+  const page = Math.max(1, parseInt(req.query.page || '1', 10));
+  const offset = (page - 1) * limit;
+  const boardId = req.query.board_id ? Number(req.query.board_id) : null;
+  const workspaceId = req.query.workspace_id ? Number(req.query.workspace_id) : null;
+  const search = (req.query.search || '').trim();
+  const includeArchived = req.query.include_archived === 'true';
+
+  try {
+    const userId = req.user.id;
+    const whereClauses = [
+      'cm.mentioned_user_id = ?',
+      'com.deleted_at IS NULL',
+      'b.is_archived = 0',
+      `EXISTS (
+        SELECT 1 FROM workspace_members wm
+        LEFT JOIN roles r ON wm.role_id = r.id
+        LEFT JOIN board_members bm ON bm.board_id = b.id AND bm.user_id = ?
+        WHERE wm.workspace_id = b.workspace_id
+          AND wm.user_id = ?
+          AND (
+            (r.is_system = 1 AND (COALESCE(r.rank, 30) >= 80 OR r.is_editable = 0 OR r.rank = 20))
+            OR EXISTS (
+              SELECT 1 FROM role_permissions rp
+              JOIN permissions p ON rp.permission_id = p.id
+              WHERE rp.role_id = wm.role_id AND p.key IN ('workspace.edit_settings', 'workspace.delete', 'project.view')
+            )
+            OR bm.user_id IS NOT NULL
+          )
+      )`
+    ];
+    const queryParams = [userId, userId, userId];
+
+    if (!includeArchived) {
+      whereClauses.push('c.is_archived = 0');
+    }
+    if (boardId) {
+      whereClauses.push('b.id = ?');
+      queryParams.push(boardId);
+    }
+    if (workspaceId) {
+      whereClauses.push('b.workspace_id = ?');
+      queryParams.push(workspaceId);
+    }
+    if (search) {
+      whereClauses.push('(c.title LIKE ? OR com.body LIKE ? OR u.name LIKE ? OR b.name LIKE ?)');
+      const sParam = `%${search}%`;
+      queryParams.push(sParam, sParam, sParam, sParam);
+    }
+
+    const whereSql = whereClauses.join(' AND ');
+
+    const [countRows, groupedRows] = await Promise.all([
+      req.db.query(
+        `SELECT COUNT(DISTINCT c.id) AS total
+         FROM comment_mentions cm
+         JOIN comments com ON cm.comment_id = com.id
+         JOIN cards c ON com.card_id = c.id
+         JOIN lists l ON c.list_id = l.id
+         JOIN boards b ON l.board_id = b.id
+         LEFT JOIN users u ON com.user_id = u.id
+         WHERE ${whereSql}`,
+        queryParams
+      ),
+      req.db.query(
+        `SELECT
+           c.id AS card_id,
+           MAX(cm.id) AS latest_mention_id,
+           MAX(cm.created_at) AS latest_mention_at,
+           COUNT(*) AS mention_count
+         FROM comment_mentions cm
+         JOIN comments com ON cm.comment_id = com.id
+         JOIN cards c ON com.card_id = c.id
+         JOIN lists l ON c.list_id = l.id
+         JOIN boards b ON l.board_id = b.id
+         LEFT JOIN users u ON com.user_id = u.id
+         WHERE ${whereSql}
+         GROUP BY c.id
+         ORDER BY latest_mention_at DESC, card_id DESC
+         LIMIT ? OFFSET ?`,
+        [...queryParams, limit + 1, offset]
+      )
+    ]);
+
+    const hasMore = groupedRows.length > limit;
+    const pageGroups = hasMore ? groupedRows.slice(0, limit) : groupedRows;
+
+    let mentions = [];
+    if (pageGroups.length > 0) {
+      const latestMentionIds = pageGroups.map((r) => r.latest_mention_id);
+      const groupMetaMap = new Map(pageGroups.map((r) => [Number(r.card_id), r]));
+
+      const detailRows = await req.db.query(
+        `SELECT
+           cm.id AS mention_id,
+           cm.created_at AS mentioned_at,
+           com.id AS comment_id,
+           com.root_comment_id,
+           com.body AS comment_body,
+           com.user_id AS actor_user_id,
+           u.name AS actor_name,
+           u.avatar_url AS actor_avatar,
+           c.id AS card_id,
+           c.title AS card_title,
+           c.is_complete AS card_completed,
+           c.is_archived AS card_archived,
+           l.id AS list_id,
+           l.name AS list_name,
+           b.id AS board_id,
+           b.name AS board_name,
+           w.id AS workspace_id,
+           w.name AS workspace_name,
+           EXISTS (
+             SELECT 1 FROM notifications n
+             WHERE n.user_id = ?
+               AND n.card_id = c.id
+               AND n.is_read = 0
+               AND (n.event_type = 'comment.mention' OR n.type = 'mention')
+           ) AS has_unread_notification
+         FROM comment_mentions cm
+         JOIN comments com ON cm.comment_id = com.id
+         JOIN cards c ON com.card_id = c.id
+         JOIN lists l ON c.list_id = l.id
+         JOIN boards b ON l.board_id = b.id
+         JOIN workspaces w ON b.workspace_id = w.id
+         LEFT JOIN users u ON com.user_id = u.id
+         WHERE cm.id IN (?)`,
+        [userId, latestMentionIds]
+      );
+
+      const detailByCardId = new Map(detailRows.map((row) => [Number(row.card_id), row]));
+      mentions = pageGroups
+        .map((g) => {
+          const d = detailByCardId.get(Number(g.card_id));
+          if (!d) return null;
+          return {
+            ...d,
+            mention_count: Number(g.mention_count || 1),
+            latest_mention_at: g.latest_mention_at || d.mentioned_at,
+            has_unread_notification: Boolean(d.has_unread_notification)
+          };
+        })
+        .filter(Boolean);
+    }
+
+    return res.json({
+      mentions,
+      total_count: Number(countRows[0]?.total || 0),
+      has_more: hasMore
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/notifications/summary ({ unread_total, per_board, per_workspace })
 router.get('/summary', requireAuth, requirePermission('notification.view_own'), async (req, res, next) => {
   try {

@@ -403,6 +403,7 @@ function mapUrlToOperation(rawUrl, rawMethod = 'GET', initialData = {}) {
 
   // --- 6. NOTIFICATIONS ---
   if (path === '/notifications' && method === 'GET') return { operation: 'notifications.list', data: mergedData };
+  if (path === '/notifications/mentions' && method === 'GET') return { operation: 'notifications.mentions', data: mergedData };
   if (path === '/notifications/summary' && method === 'GET') return { operation: 'notifications.summary', data: mergedData };
   if (path === '/notifications/unread-count' && method === 'GET') return { operation: 'notifications.unread_count', data: mergedData };
   if (path === '/notifications/preferences' && method === 'GET') return { operation: 'notifications.preferences.get', data: mergedData };
