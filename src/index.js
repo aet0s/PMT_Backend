@@ -575,6 +575,21 @@ app.use((err, req, res, next) => {
 // SPA Production / Build Static Hosting Fallback
 const clientDist = path.resolve(__dirname, '../../client/dist');
 if (fs.existsSync(clientDist)) {
+  const isApiOnlyHost = (req) => {
+    const host = String(req.hostname || req.headers.host || '').split(':')[0].toLowerCase();
+    return host === 'pmtmgmt.solarman.in';
+  };
+  app.use((req, res, next) => {
+    if (
+      isApiOnlyHost(req) &&
+      !req.path.startsWith('/api') &&
+      !req.path.startsWith('/socket.io') &&
+      !req.path.startsWith('/uploads')
+    ) {
+      return res.status(404).json({ error: { message: 'API endpoint not found', code: 'NOT_FOUND' } });
+    }
+    return next();
+  });
   app.use('/assets', express.static(path.join(clientDist, 'assets'), {
     maxAge: '1y',
     immutable: true
