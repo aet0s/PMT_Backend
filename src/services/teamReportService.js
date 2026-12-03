@@ -452,11 +452,16 @@ async function computeTeamReportPaginated(db, {
 }) {
   const allMembers = await computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId, timeframe });
 
-  // Sort deterministically: status priority (at_risk -> needs_attention -> on_track -> no_work), then name
+  // Sort deterministically: most completed (or verified_closed for QA) on top, then total assigned/raised, then name
+  const getCompletedCount = (m) => (m.is_tester ? Number(m.metrics?.verified_closed || 0) : Number(m.metrics?.completed || 0));
+  const getTotalCount = (m) => (m.is_tester ? Number(m.metrics?.raised || 0) : Number(m.metrics?.assigned || 0));
   const sorted = [...allMembers].sort((a, b) => {
-    const pa = STATUS_ORDER[a.status?.code] ?? 9;
-    const pb = STATUS_ORDER[b.status?.code] ?? 9;
-    if (pa !== pb) return pa - pb;
+    const ca = getCompletedCount(a);
+    const cb = getCompletedCount(b);
+    if (cb !== ca) return cb - ca;
+    const ta = getTotalCount(a);
+    const tb = getTotalCount(b);
+    if (tb !== ta) return tb - ta;
     return (a.name || '').localeCompare(b.name || '');
   });
 
