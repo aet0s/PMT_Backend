@@ -2805,6 +2805,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         COUNT(DISTINCT CASE WHEN c.is_archived = 1 THEN c.id END) as archived_tasks,
         COUNT(DISTINCT CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN c.id END) as overdue_tasks,
         COUNT(DISTINCT CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%progress%' OR LOWER(l.name) LIKE '%doing%' OR LOWER(l.name) LIKE '%wip%' OR LOWER(l.name) LIKE '%working%' OR LOWER(l.name) LIKE '%active%') THEN c.id END) as in_progress_tasks,
+        COUNT(DISTINCT CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%review%' OR LOWER(l.name) LIKE '%qa%' OR LOWER(l.name) LIKE '%test%') THEN c.id END) as review_tasks,
         COUNT(DISTINCT CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%todo%' OR LOWER(l.name) LIKE '%to do%' OR LOWER(l.name) LIKE '%to-do%' OR LOWER(l.name) LIKE '%backlog%' OR LOWER(l.name) LIKE '%open%' OR (LOWER(l.name) NOT LIKE '%progress%' AND LOWER(l.name) NOT LIKE '%doing%' AND LOWER(l.name) NOT LIKE '%wip%' AND LOWER(l.name) NOT LIKE '%working%' AND LOWER(l.name) NOT LIKE '%active%' AND LOWER(l.name) NOT LIKE '%review%' AND LOWER(l.name) NOT LIKE '%qa%' AND LOWER(l.name) NOT LIKE '%test%')) THEN c.id END) as todo_tasks
        FROM boards b
        JOIN workspaces w ON b.workspace_id = w.id
@@ -2835,6 +2836,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
       const bArchived = Number(b.archived_tasks || 0);
       const bOverdue = Number(b.overdue_tasks || 0);
       const bInProgress = Number(b.in_progress_tasks || 0);
+      const bReview = Number(b.review_tasks || 0);
       const bTodo = Number(b.todo_tasks || 0);
       return {
         id: b.id,
@@ -2848,6 +2850,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         archived_tasks: bArchived,
         overdue_tasks: bOverdue,
         in_progress_tasks: bInProgress,
+        review_tasks: bReview,
         todo_tasks: bTodo,
         completion_rate: bTotal > 0 ? Math.round((bCompleted / bTotal) * 100) : 0,
         lists: boardListsMap[b.id] || []
