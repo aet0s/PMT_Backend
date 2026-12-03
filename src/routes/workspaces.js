@@ -1206,7 +1206,7 @@ router.get('/:id/members', requireAuth, requirePermission('member.view'), async 
     const workspaceName = wsRes[0]?.name || 'Workspace';
 
     let membersRes = await req.db.query(
-      `SELECT u.id, u.name, u.email, u.avatar_url, r.id as role_id, r.name as role_name, r.is_system, r.is_editable, r.rank, wm.status
+      `SELECT u.id, u.name, u.email, u.avatar_url, u.is_tester, r.id as role_id, r.name as role_name, r.is_system, r.is_editable, r.rank, wm.status
        FROM workspace_members wm
        JOIN users u ON wm.user_id = u.id
        JOIN roles r ON wm.role_id = r.id
@@ -1274,6 +1274,7 @@ router.get('/:id/members', requireAuth, requirePermission('member.view'), async 
         name: m.name,
         email: m.email,
         avatar_url: resolveValidAvatarUrl(req.db, req.tenant?.id, m.id, m.avatar_url),
+        is_tester: Boolean(m.is_tester),
         role: m.role_name,
         role_id: m.role_id,
         is_owner: isOwner,
@@ -3494,7 +3495,7 @@ router.get('/:id/company-members', requireAuth, requirePermission('member.view')
 
     // 2. Paginated users
     const usersRes = await req.db.query(
-      `SELECT u.id, u.name, u.email, u.avatar_url, u.created_at
+      `SELECT u.id, u.name, u.email, u.avatar_url, u.is_tester, u.created_at
        FROM users u
        ${whereSql}
        ORDER BY u.name ASC
@@ -3632,6 +3633,7 @@ router.get('/:id/company-members', requireAuth, requirePermission('member.view')
         id: u.id,
         name: u.name,
         email: u.email,
+        is_tester: Boolean(u.is_tester),
         avatar_url: effectiveAvatar,
         created_at: u.created_at,
         role: primaryRole,
@@ -4194,6 +4196,89 @@ router.patch('/:id/company-members/:userId/credentials', requireAuth, async (req
       },
       email_updated: emailUpdated,
       password_updated: passwordUpdated
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/workspaces/:id/company-members/:userId/tester - Toggle Tester / QA flag (Owner only)
+router.patch('/:id/company-members/:userId/tester', requireAuth, async (req, res, next) => {
+  const workspaceId = Number(req.params.id);
+  const targetUserId = Number(req.params.userId);
+  const { is_tester } = req.body || {};
+
+  if (typeof is_tester !== 'boolean') {
+    return res.status(400).json({
+      error: { message: 'is_tester must be a boolean', code: 'VALIDATION_ERROR' }
+    });
+  }
+
+  try {
+    // 1. Enforce that CALLER is an Owner (strictly owner-only, never delegated by member.assign_role)
+    const callerRoles = await req.db.query(
+      `SELECT r.id, r.name, r.is_system, r.is_editable, COALESCE(r.rank, 30) as rank
+       FROM workspace_members wm
+       JOIN roles r ON wm.role_id = r.id
+       WHERE wm.user_id = ?`,
+      [req.user.id]
+    );
+    const callerIsOwner = callerRoles.some((r) => isOwnerRole(r)) || (req.tenant && Number(req.tenant.owner_id) === Number(req.user.id));
+    if (!callerIsOwner) {
+      return res.status(403).json({
+        error: { message: 'Only an organization Owner can change the Tester / QA flag.', code: 'FORBIDDEN_OWNER_ONLY' }
+      });
+    }
+
+    // 2. Verify target user exists in this tenant
+    const [targetUser] = await req.db.query(
+      'SELECT id, name, email, is_tester FROM users WHERE id = ?',
+      [targetUserId]
+    );
+    if (!targetUser) {
+      return res.status(404).json({ error: { message: 'User not found', code: 'USER_NOT_FOUND' } });
+    }
+
+    const prevVal = Boolean(targetUser.is_tester);
+    const nextVal = Boolean(is_tester);
+
+    await req.db.execute(
+      'UPDATE users SET is_tester = ?, tester_set_by = ?, tester_set_at = NOW(3) WHERE id = ?',
+      [nextVal ? 1 : 0, req.user.id, targetUserId]
+    );
+
+    await auditService.record({
+      db: req.db,
+      action: 'member.tester_changed',
+      category: 'member',
+      entityType: 'user',
+      entityId: targetUserId,
+      entityLabel: targetUser.email,
+      workspaceId,
+      targetUserId,
+      changes: [{ field: 'is_tester', from: prevVal, to: nextVal }],
+      meta: {
+        actor_user_id: req.user.id,
+        before: prevVal,
+        after: nextVal
+      }
+    });
+
+    broadcastWorkspaceEvent(workspaceId, 'workspace:member_updated', {
+      workspaceId,
+      userId: targetUserId,
+      is_tester: nextVal
+    }, req.headers['x-origin-id'], req.tenant?.id);
+
+    return res.json({
+      success: true,
+      user: {
+        id: targetUserId,
+        name: targetUser.name,
+        email: targetUser.email,
+        is_tester: nextVal,
+        tester_set_by: req.user.id
+      }
     });
   } catch (err) {
     next(err);

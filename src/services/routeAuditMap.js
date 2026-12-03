@@ -542,6 +542,10 @@ const ROUTE_AUDIT_MAP = {
     auditEvents: ['auth.password_reset'],
     description: 'Company admin resets member credentials'
   },
+  'PATCH /api/workspaces/:id/company-members/:userId/tester': {
+    auditEvents: ['member.tester_changed'],
+    description: 'Owner toggles Tester / QA flag for a member'
+  },
   'DELETE /api/workspaces/:id/company-members/:userId': {
     auditEvents: ['member.removed'],
     description: 'Removes member from company'

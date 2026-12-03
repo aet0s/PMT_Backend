@@ -603,6 +603,19 @@ registerOperation('workspaces.company_members.update_credentials', {
   }
 });
 
+registerOperation('workspaces.company_members.update_tester', {
+  permission: null,
+  schema: z.object({
+    workspace_id: z.coerce.number().positive(),
+    user_id: z.coerce.number().positive(),
+    is_tester: z.boolean()
+  }).passthrough(),
+  handler: async (ctx, data) => {
+    const { workspace_id, user_id, ...body } = data;
+    return await dispatchInternal(ctx, { method: 'PATCH', url: `/api/workspaces/${workspace_id}/company-members/${user_id}/tester`, body });
+  }
+});
+
 registerOperation('workspaces.daily_tracker', {
   permission: 'workspace.view',
   schema: z.object({

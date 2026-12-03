@@ -1150,6 +1150,17 @@
     "isPublic": false
   },
   {
+    "name": "notifications.card_mark_all_read",
+    "domain": "notifications",
+    "requireAuth": true,
+    "permission": "(object-level / internal)",
+    "schemaFields": [
+      "card_id"
+    ],
+    "tenantScope": "tenant",
+    "isPublic": false
+  },
+  {
     "name": "notifications.clear_read",
     "domain": "notifications",
     "requireAuth": true,
@@ -1211,6 +1222,17 @@
     "permission": "(object-level / internal)",
     "schemaFields": [
       "notification_id"
+    ],
+    "tenantScope": "tenant",
+    "isPublic": false
+  },
+  {
+    "name": "notifications.mentions",
+    "domain": "notifications",
+    "requireAuth": true,
+    "permission": "(object-level / internal)",
+    "schemaFields": [
+      "(passthrough / empty)"
     ],
     "tenantScope": "tenant",
     "isPublic": false
@@ -1584,6 +1606,19 @@
     "schemaFields": [
       "workspace_id",
       "user_id"
+    ],
+    "tenantScope": "tenant",
+    "isPublic": false
+  },
+  {
+    "name": "workspaces.company_members.update_tester",
+    "domain": "workspaces",
+    "requireAuth": true,
+    "permission": "(object-level / internal)",
+    "schemaFields": [
+      "workspace_id",
+      "user_id",
+      "is_tester"
     ],
     "tenantScope": "tenant",
     "isPublic": false

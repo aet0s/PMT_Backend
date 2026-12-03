@@ -150,6 +150,9 @@ function mapUrlToOperation(rawUrl, rawMethod = 'GET', initialData = {}) {
   m = path.match(/^\/workspaces\/([^/]+)\/company-members\/([^/]+)\/credentials$/);
   if (m) return { operation: 'workspaces.company_members.update_credentials', data: { ...mergedData, workspace_id: m[1], user_id: m[2] } };
 
+  m = path.match(/^\/workspaces\/([^/]+)\/company-members\/([^/]+)\/tester$/);
+  if (m) return { operation: 'workspaces.company_members.update_tester', data: { ...mergedData, workspace_id: m[1], user_id: m[2] } };
+
   m = path.match(/^\/workspaces\/([^/]+)\/daily-tracker$/);
   if (m) return { operation: 'workspaces.daily_tracker', data: { ...mergedData, workspace_id: m[1] } };
 

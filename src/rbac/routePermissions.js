@@ -89,6 +89,7 @@ const ROUTE_PERMISSIONS = new Map([
   ['POST /api/workspaces/:id/company-members/:userId/boards',         { permission: 'member.invite',              scope: 'company' }],
   ['DELETE /api/workspaces/:id/company-members/:userId',              { permission: 'member.remove',              scope: 'company' }],
   ['PATCH /api/workspaces/:id/company-members/:userId/credentials',   { permission: 'member.assign_role',         scope: 'company' }],
+  ['PATCH /api/workspaces/:id/company-members/:userId/tester',        { permission: null,                       scope: 'company', note: 'Owner only (enforced via isOwnerRole internally)' }],
   ['GET /api/workspaces/:id/issues',                                  { permission: 'task.view',                  scope: 'company' }],
   ['GET /api/workspaces/:id/audit-events',                            { permission: 'audit.view',                 scope: 'workspace' }],
   ['GET /api/workspaces/:id/audit-events/facets',                     { permission: 'audit.view',                 scope: 'workspace' }],
