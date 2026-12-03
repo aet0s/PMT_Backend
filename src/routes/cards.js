@@ -212,7 +212,8 @@ const updateCardSchema = z.object({
   is_archived: z.boolean().optional(),
   completion_note: z.string().nullable().optional(),
   completion_evidence_url: z.string().nullable().optional(),
-  completion_attachment_id: z.number().nullable().optional()
+  completion_attachment_id: z.number().nullable().optional(),
+  completed_by_user_ids: z.array(z.number().int().positive()).optional()
 });
 
 function sanitizeDescription(html) {
@@ -787,7 +788,43 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
     }
 
     const isCompleting = Boolean(effectiveIsComplete);
+    let validCompletedByIds = [];
     if (isCompleting) {
+      // Multi-assignee completion credit check
+      const assigneeRows = await req.db.query(
+        'SELECT user_id FROM card_members WHERE card_id = ?',
+        [cardId]
+      );
+      const assigneeIds = assigneeRows.map((r) => Number(r.user_id));
+      const assigneeSet = new Set(assigneeIds);
+
+      if (assigneeIds.length >= 2) {
+        const requestedIds = Array.isArray(req.body.completed_by_user_ids)
+          ? [...new Set(req.body.completed_by_user_ids.map(Number).filter((id) => assigneeSet.has(id)))]
+          : null;
+
+        if (requestedIds !== null) {
+          if (requestedIds.length === 0) {
+            return res.status(400).json({
+              error: {
+                message: 'Please select at least one assignee who completed this task',
+                code: 'COMPLETED_BY_REQUIRED'
+              }
+            });
+          }
+          validCompletedByIds = requestedIds;
+        } else if (!oldCard.is_complete) {
+          return res.status(400).json({
+            error: {
+              message: 'Please select which assignee(s) completed this task',
+              code: 'COMPLETED_BY_REQUIRED'
+            }
+          });
+        }
+      } else if (assigneeIds.length === 1) {
+        validCompletedByIds = [assigneeIds[0]];
+      }
+
       // Requirement 4: a card that was open more than 2 working days asks for a one-line result (min 20 characters, optional link) when moved to a done list. Cards open 2 days or less need nothing.
       try {
         const [boardRow] = await req.db.query(
@@ -825,7 +862,10 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
       if (!oldCard.completed_at) {
         updates.push('completed_at = NOW()');
         updates.push('completed_by = ?');
-        values.push(req.user.id);
+        values.push(validCompletedByIds[0] || req.user.id);
+      } else if (validCompletedByIds.length > 0) {
+        updates.push('completed_by = ?');
+        values.push(validCompletedByIds[0]);
       }
 
       // Immediate Auto-Archive check: if workspace policy is 0 days, automatically archive completed task immediately
@@ -894,6 +934,18 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
         `UPDATE cards SET ${updates.join(', ')} WHERE id = ?`,
         values
       );
+
+      if (isCompleting && validCompletedByIds.length > 0) {
+        await tx.execute('DELETE FROM card_completed_by WHERE card_id = ?', [cardId]);
+        for (const uid of validCompletedByIds) {
+          await tx.execute(
+            'INSERT IGNORE INTO card_completed_by (card_id, user_id, recorded_by_user_id) VALUES (?, ?, ?)',
+            [cardId, uid, req.user.id]
+          );
+        }
+      } else if (effectiveIsComplete === false) {
+        await tx.execute('DELETE FROM card_completed_by WHERE card_id = ?', [cardId]);
+      }
 
       const [resCard] = await tx.query('SELECT * FROM cards WHERE id = ?', [cardId]);
       updatedCard = resCard;

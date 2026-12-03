@@ -2928,7 +2928,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
           u.avatar_url,
           COALESCE(MAX(r.name), MAX(wm.role), 'Member') as role_name,
           COUNT(DISTINCT CASE WHEN b.id IS NOT NULL THEN c.id END) as assigned_tasks,
-          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND (c.is_complete = 1 OR l.is_done_list = 1 OR LOWER(l.name) IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) THEN c.id END) as completed_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND (c.is_complete = 1 OR l.is_done_list = 1 OR LOWER(l.name) IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (EXISTS (SELECT 1 FROM card_completed_by ccb WHERE ccb.card_id = c.id AND ccb.user_id = u.id) OR (NOT EXISTS (SELECT 1 FROM card_completed_by ccb2 WHERE ccb2.card_id = c.id) AND (c.completed_by = u.id OR c.completed_by IS NULL))) THEN c.id END) as completed_tasks,
           COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 1 THEN c.id END) as archived_tasks,
           COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 0 AND (c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN c.id END) as overdue_tasks,
           COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 0 AND (c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%progress%' OR LOWER(l.name) LIKE '%doing%' OR LOWER(l.name) LIKE '%wip%' OR LOWER(l.name) LIKE '%working%' OR LOWER(l.name) LIKE '%active%') THEN c.id END) as in_progress_tasks,
@@ -2967,7 +2967,14 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
           w.name as workspace_name,
           CASE WHEN (c.is_complete = 1 OR l.is_done_list = 1 OR LOWER(l.name) IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) THEN 1 ELSE 0 END as is_effectively_complete,
           CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN 1 ELSE 0 END as is_overdue,
-          CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date >= NOW() AND c.due_date <= DATE_ADD(NOW(), INTERVAL 7 DAY) THEN 1 ELSE 0 END as is_due_soon
+          CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date >= NOW() AND c.due_date <= DATE_ADD(NOW(), INTERVAL 7 DAY) THEN 1 ELSE 0 END as is_due_soon,
+          CASE WHEN (
+            cm.assigned_by_user_id = cm.user_id
+            OR EXISTS (SELECT 1 FROM card_assigners ca_self WHERE ca_self.card_id = c.id AND ca_self.user_id = cm.user_id)
+            OR EXISTS (SELECT 1 FROM activity_log al_self WHERE al_self.card_id = c.id AND al_self.user_id = cm.user_id AND al_self.action_type = 'created_card')
+          ) AND NOT EXISTS (
+            SELECT 1 FROM card_members cm_other WHERE cm_other.card_id = c.id AND cm_other.user_id != cm.user_id
+          ) THEN 1 ELSE 0 END as is_self_assigned
         FROM card_members cm
         JOIN cards c ON cm.card_id = c.id
         JOIN lists l ON c.list_id = l.id
@@ -2998,6 +3005,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
           is_archived: isArchived,
           is_overdue: isOverdue,
           is_due_soon: isDueSoon,
+          is_self_assigned: Boolean(row.is_self_assigned),
           list_id: row.list_id,
           list_name: row.list_name,
           stage: stage,
@@ -3044,6 +3052,10 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         WHERE b.workspace_id IN (?)
           ${boardClause}
           ${timeframeClause}
+          AND EXISTS (
+            SELECT 1 FROM card_members cm2
+            WHERE cm2.card_id = c.id AND cm2.user_id != ca.user_id
+          )
         ORDER BY c.created_at DESC`,
         [activeWsIds, ...boardParam]
       );
@@ -3066,6 +3078,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
           is_archived: isArchived,
           is_overdue: isOverdue,
           is_due_soon: isDueSoon,
+          is_self_assigned: Boolean(row.is_self_assigned),
           list_id: row.list_id,
           list_name: row.list_name,
           stage: stage,
@@ -3134,6 +3147,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         });
         const userBoards = Object.values(userBoardsMap);
         const dueSoon = userTasks.filter((t) => t.is_due_soon).length;
+        const selfAssignedCount = userTasks.filter((t) => t.is_self_assigned).length;
 
         return {
           id: m.id,
@@ -3142,6 +3156,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
           avatar_url: m.avatar_url,
           role: m.role_name || 'Member',
           assigned_tasks: assigned,
+          self_assigned_tasks: selfAssignedCount,
           todo_tasks: todo,
           in_progress_tasks: inProgress,
           review_tasks: review,
