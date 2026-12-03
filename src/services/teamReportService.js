@@ -74,11 +74,29 @@ function computeStatus({ totalInPeriod, openCount, overdueCount }) {
 
 function buildSummary({ isTester, metrics }) {
   if (isTester) {
-    const { raised, verified_closed, awaiting_verification, open_overdue, own_tasks } = metrics;
+    const {
+      raised,
+      verified_closed,
+      awaiting_verification,
+      open_overdue,
+      own_tasks = 0,
+      own_completed = 0,
+      own_overdue = 0
+    } = metrics;
     if (raised === 0) {
-      return own_tasks > 0
-        ? `No cards raised for others in this period (${own_tasks} own assigned)`
-        : 'No cards raised for others in this period';
+      if (own_tasks > 0) {
+        const ownPct = own_tasks >= TEAM_REPORT_THRESHOLDS.minItemsForPct
+          ? `${Math.round((own_completed / own_tasks) * 100)}%`
+          : 'n/a';
+        const base = `Completed ${own_completed} of ${own_tasks} assigned (${ownPct})`;
+        return own_overdue > 0 ? `${base}, ${own_overdue} overdue` : base;
+      }
+      return 'No cards raised or assigned in this period';
+    }
+    if (own_tasks > 0) {
+      const totalOverdue = open_overdue + own_overdue;
+      const base = `Raised ${raised} card${raised === 1 ? '' : 's'} for others (${verified_closed} verified) · ${own_completed}/${own_tasks} assigned done`;
+      return totalOverdue > 0 ? `${base}, ${totalOverdue} overdue` : base;
     }
     const base = `Raised ${raised} card${raised === 1 ? '' : 's'} for others, ${verified_closed} verified, ${awaiting_verification} awaiting verification`;
     return open_overdue > 0 ? `${base}, ${open_overdue} overdue` : base;
@@ -195,6 +213,9 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
       const openRaised = Number(q.open_raised || 0);
       const openOverdue = Number(q.open_overdue || 0);
       const ownTasks = Number(d.assigned_in_period || 0);
+      const ownCompleted = Number(d.completed_in_period || 0);
+      const ownOpen = Number(d.open_now || 0);
+      const ownOverdue = Number(d.overdue_now || 0);
       const resolutionPct = raised >= TEAM_REPORT_THRESHOLDS.minItemsForPct
         ? Math.round((verifiedClosed / raised) * 100)
         : null;
@@ -205,12 +226,15 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
         awaiting_verification: awaitingVerification,
         open_overdue: openOverdue,
         resolution_pct: resolutionPct,
-        own_tasks: ownTasks
+        own_tasks: ownTasks,
+        own_completed: ownCompleted,
+        own_open: ownOpen,
+        own_overdue: ownOverdue
       };
       const status = computeStatus({
-        totalInPeriod: raised,
-        openCount: openRaised,
-        overdueCount: openOverdue
+        totalInPeriod: raised + ownTasks,
+        openCount: openRaised + ownOpen,
+        overdueCount: openOverdue + ownOverdue
       });
 
       return {
@@ -452,9 +476,17 @@ async function computeTeamReportPaginated(db, {
 }) {
   const allMembers = await computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId, timeframe });
 
-  // Sort deterministically: most completed (or verified_closed for QA) on top, then total assigned/raised, then name
-  const getCompletedCount = (m) => (m.is_tester ? Number(m.metrics?.verified_closed || 0) : Number(m.metrics?.completed || 0));
-  const getTotalCount = (m) => (m.is_tester ? Number(m.metrics?.raised || 0) : Number(m.metrics?.assigned || 0));
+  // Sort deterministically: most completed (or verified_closed + own_completed for QA) on top, then total assigned/raised, then name
+  const getCompletedCount = (m) => (
+    m.is_tester
+      ? Number(m.metrics?.verified_closed || 0) + Number(m.metrics?.own_completed || 0)
+      : Number(m.metrics?.completed || 0)
+  );
+  const getTotalCount = (m) => (
+    m.is_tester
+      ? Number(m.metrics?.raised || 0) + Number(m.metrics?.own_tasks || 0)
+      : Number(m.metrics?.assigned || 0)
+  );
   const sorted = [...allMembers].sort((a, b) => {
     const ca = getCompletedCount(a);
     const cb = getCompletedCount(b);
