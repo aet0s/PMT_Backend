@@ -699,12 +699,6 @@
     {
       "file": "notifications.js",
       "method": "GET",
-      "subpath": "/mentions",
-      "fullPath": "/api/notifications/mentions"
-    },
-    {
-      "file": "notifications.js",
-      "method": "GET",
       "subpath": "/summary",
       "fullPath": "/api/notifications/summary"
     },
@@ -767,12 +761,6 @@
       "method": "PATCH",
       "subpath": "/board/:id/read-all",
       "fullPath": "/api/notifications/board/:id/read-all"
-    },
-    {
-      "file": "notifications.js",
-      "method": "PATCH",
-      "subpath": "/card/:id/read-all",
-      "fullPath": "/api/notifications/card/:id/read-all"
     },
     {
       "file": "notifications.js",
@@ -1005,12 +993,6 @@
     {
       "file": "workspaces.js",
       "method": "GET",
-      "subpath": "/:id/reports/team/:userId/details",
-      "fullPath": "/api/workspaces/:id/reports/team/:userId/details"
-    },
-    {
-      "file": "workspaces.js",
-      "method": "GET",
       "subpath": "/:id/company-members",
       "fullPath": "/api/workspaces/:id/company-members"
     },
@@ -1147,5 +1129,5 @@
       "fullPath": "/api/workspaces/:id/leave-days/:leaveId"
     }
   ],
-  "count": 191
+  "count": 188
 }

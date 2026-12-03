@@ -533,23 +533,6 @@ registerOperation('workspaces.reports', {
   }
 });
 
-registerOperation('workspaces.reports.team_member_details', {
-  permission: 'report.view_team',
-  schema: z.object({
-    workspace_id: z.union([z.coerce.number().positive(), z.literal('all'), z.string()]).optional(),
-    user_id: z.coerce.number().positive(),
-    board_id: z.union([z.coerce.number().positive(), z.literal('all')]).optional(),
-    timeframe: z.enum(['all', '7d', '30d', '90d', 'this_month']).optional(),
-    limit: z.coerce.number().positive().max(100).optional(),
-    offset: z.coerce.number().min(0).optional()
-  }).passthrough(),
-  handler: async (ctx, data) => {
-    const { workspace_id, user_id, ...query } = data;
-    const targetWs = workspace_id || 'all';
-    return await dispatchInternal(ctx, { method: 'GET', url: `/api/workspaces/${targetWs}/reports/team/${user_id}/details`, query });
-  }
-});
-
 registerOperation('workspaces.company_members.list', {
   permission: 'member.view',
   schema: z.object({

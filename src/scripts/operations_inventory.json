@@ -1150,17 +1150,6 @@
     "isPublic": false
   },
   {
-    "name": "notifications.card_mark_all_read",
-    "domain": "notifications",
-    "requireAuth": true,
-    "permission": "(object-level / internal)",
-    "schemaFields": [
-      "card_id"
-    ],
-    "tenantScope": "tenant",
-    "isPublic": false
-  },
-  {
     "name": "notifications.clear_read",
     "domain": "notifications",
     "requireAuth": true,
@@ -1222,17 +1211,6 @@
     "permission": "(object-level / internal)",
     "schemaFields": [
       "notification_id"
-    ],
-    "tenantScope": "tenant",
-    "isPublic": false
-  },
-  {
-    "name": "notifications.mentions",
-    "domain": "notifications",
-    "requireAuth": true,
-    "permission": "(object-level / internal)",
-    "schemaFields": [
-      "(passthrough / empty)"
     ],
     "tenantScope": "tenant",
     "isPublic": false
@@ -1983,22 +1961,6 @@
       "workspace_id",
       "board_id",
       "timeframe"
-    ],
-    "tenantScope": "tenant",
-    "isPublic": false
-  },
-  {
-    "name": "workspaces.reports.team_member_details",
-    "domain": "workspaces",
-    "requireAuth": true,
-    "permission": "report.view_team",
-    "schemaFields": [
-      "workspace_id",
-      "user_id",
-      "board_id",
-      "timeframe",
-      "limit",
-      "offset"
     ],
     "tenantScope": "tenant",
     "isPublic": false

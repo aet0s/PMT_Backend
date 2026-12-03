@@ -28,7 +28,6 @@ const {
 const { revokeAllSessions } = require('../services/sessionService');
 const { deactivateUserSubscriptions } = require('../services/pushService');
 const { logAuthEvent } = require('../services/authAudit');
-const { computeTeamContribution, getMemberContributionDetails } = require('../services/teamContribution');
 const { validatePassword, generateCompliantPassword } = require('../utils/passwordPolicy');
 const { canResetTarget, isOwnerRole, getRoleRank, isReservedRoleName } = require('../utils/roleRank');
 const { syncCompanyOwners, isCompanyOwner } = require('../utils/syncCompanyOwners');
@@ -2918,19 +2917,277 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
     );
     const unassignedCount = Number(unassignedRes[0]?.unassigned_tasks || 0);
 
-    // 8. Member workload (strictly gated by report.view_team - lean, fair, event-date-based metrics)
+    // 8. Member workload (strictly gated by report.view_team - combines user performance across active workspaces, including completed & archived work)
     let membersWorkload = [];
-    let teamMeta = { thresholds: null, team_median_review_hours: 0 };
     if (canViewTeam) {
-      const contribution = await computeTeamContribution(req.db, {
-        activeWsIds,
-        allowedBoardIds,
-        boardId,
-        timeframe
+      const membersWorkloadRes = await req.db.query(
+        `SELECT
+          u.id,
+          u.name,
+          u.email,
+          u.avatar_url,
+          COALESCE(MAX(r.name), MAX(wm.role), 'Member') as role_name,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL THEN c.id END) as assigned_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND (c.is_complete = 1 OR l.is_done_list = 1 OR LOWER(l.name) IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (EXISTS (SELECT 1 FROM card_completed_by ccb WHERE ccb.card_id = c.id AND ccb.user_id = u.id) OR (NOT EXISTS (SELECT 1 FROM card_completed_by ccb2 WHERE ccb2.card_id = c.id) AND (c.completed_by = u.id OR c.completed_by IS NULL))) THEN c.id END) as completed_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 1 THEN c.id END) as archived_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 0 AND (c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN c.id END) as overdue_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 0 AND (c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%progress%' OR LOWER(l.name) LIKE '%doing%' OR LOWER(l.name) LIKE '%wip%' OR LOWER(l.name) LIKE '%working%' OR LOWER(l.name) LIKE '%active%') THEN c.id END) as in_progress_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 0 AND (c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%review%' OR LOWER(l.name) LIKE '%qa%' OR LOWER(l.name) LIKE '%test%') THEN c.id END) as review_tasks,
+          COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND c.is_archived = 0 AND (c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND (LOWER(l.name) LIKE '%todo%' OR LOWER(l.name) LIKE '%to do%' OR LOWER(l.name) LIKE '%to-do%' OR LOWER(l.name) LIKE '%backlog%' OR LOWER(l.name) LIKE '%open%' OR (LOWER(l.name) NOT LIKE '%progress%' AND LOWER(l.name) NOT LIKE '%doing%' AND LOWER(l.name) NOT LIKE '%wip%' AND LOWER(l.name) NOT LIKE '%working%' AND LOWER(l.name) NOT LIKE '%active%' AND LOWER(l.name) NOT LIKE '%review%' AND LOWER(l.name) NOT LIKE '%qa%' AND LOWER(l.name) NOT LIKE '%test%')) THEN c.id END) as todo_tasks
+         FROM workspace_members wm
+         JOIN users u ON wm.user_id = u.id
+         LEFT JOIN roles r ON wm.role_id = r.id
+         LEFT JOIN card_members cm ON u.id = cm.user_id
+         LEFT JOIN cards c ON cm.card_id = c.id ${timeframeClause}
+         LEFT JOIN lists l ON c.list_id = l.id
+         LEFT JOIN boards b ON l.board_id = b.id AND b.is_archived = 0 AND b.workspace_id IN (?) ${boardClause}
+         WHERE wm.workspace_id IN (?)
+         GROUP BY u.id, u.name, u.email, u.avatar_url
+         ORDER BY assigned_tasks DESC, u.name ASC`,
+        [activeWsIds, ...boardParam, activeWsIds]
+      );
+
+      // Fetch all assigned cards for members with workspace, board & list info (including completed & archived tasks)
+      const assignedCardsRes = await req.db.query(
+        `SELECT
+          cm.user_id,
+          c.id,
+          c.title,
+          c.description,
+          c.due_date,
+          c.is_complete,
+          c.is_archived,
+          c.created_at,
+          c.list_id,
+          l.name as list_name,
+          l.position as list_position,
+          b.id as board_id,
+          b.name as board_name,
+          w.id as workspace_id,
+          w.name as workspace_name,
+          CASE WHEN (c.is_complete = 1 OR l.is_done_list = 1 OR LOWER(l.name) IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) THEN 1 ELSE 0 END as is_effectively_complete,
+          CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN 1 ELSE 0 END as is_overdue,
+          CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date >= NOW() AND c.due_date <= DATE_ADD(NOW(), INTERVAL 7 DAY) THEN 1 ELSE 0 END as is_due_soon,
+          CASE WHEN (
+            cm.assigned_by_user_id = cm.user_id
+            OR EXISTS (SELECT 1 FROM card_assigners ca_self WHERE ca_self.card_id = c.id AND ca_self.user_id = cm.user_id)
+            OR EXISTS (SELECT 1 FROM activity_log al_self WHERE al_self.card_id = c.id AND al_self.user_id = cm.user_id AND al_self.action_type = 'created_card')
+          ) AND NOT EXISTS (
+            SELECT 1 FROM card_members cm_other WHERE cm_other.card_id = c.id AND cm_other.user_id != cm.user_id
+          ) THEN 1 ELSE 0 END as is_self_assigned
+        FROM card_members cm
+        JOIN cards c ON cm.card_id = c.id
+        JOIN lists l ON c.list_id = l.id
+        JOIN boards b ON l.board_id = b.id AND b.is_archived = 0
+        JOIN workspaces w ON b.workspace_id = w.id
+        WHERE b.workspace_id IN (?)
+          ${boardClause}
+          ${timeframeClause}
+        ORDER BY c.due_date ASC, c.created_at DESC`,
+        [activeWsIds, ...boardParam]
+      );
+
+      const userTasksMap = {};
+      assignedCardsRes.forEach((row) => {
+        if (!userTasksMap[row.user_id]) userTasksMap[row.user_id] = [];
+        const isDone = Boolean(row.is_effectively_complete);
+        const isArchived = Boolean(row.is_archived);
+        const isOverdue = Boolean(row.is_overdue);
+        const isDueSoon = Boolean(row.is_due_soon);
+        const stage = classifyTaskStage(row.list_name, isDone, isArchived);
+
+        userTasksMap[row.user_id].push({
+          id: row.id,
+          title: row.title,
+          description: extractPlainText(row.description),
+          due_date: row.due_date,
+          is_complete: isDone,
+          is_archived: isArchived,
+          is_overdue: isOverdue,
+          is_due_soon: isDueSoon,
+          is_self_assigned: Boolean(row.is_self_assigned),
+          list_id: row.list_id,
+          list_name: row.list_name,
+          stage: stage,
+          board_id: row.board_id,
+          board_name: row.board_name,
+          workspace_id: row.workspace_id,
+          workspace_name: row.workspace_name,
+          created_at: row.created_at
+        });
       });
-      membersWorkload = contribution.members;
-      teamMeta = contribution.meta;
+
+      // Cards Created / Reported by Members (Tracks Tester, QA, and Manager activity, including archived cards)
+      const createdCardsRes = await req.db.query(
+        `SELECT
+          ca.user_id,
+          c.id,
+          c.title,
+          c.description,
+          c.due_date,
+          c.is_complete,
+          c.is_archived,
+          c.created_at,
+          c.list_id,
+          l.name as list_name,
+          l.position as list_position,
+          b.id as board_id,
+          b.name as board_name,
+          w.id as workspace_id,
+          w.name as workspace_name,
+          CASE WHEN (c.is_complete = 1 OR l.is_done_list = 1 OR LOWER(l.name) IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) THEN 1 ELSE 0 END as is_effectively_complete,
+          CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN 1 ELSE 0 END as is_overdue,
+          CASE WHEN (c.is_archived = 0 AND c.is_complete = 0 AND COALESCE(l.is_done_list, 0) = 0 AND LOWER(l.name) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved')) AND c.due_date IS NOT NULL AND c.due_date >= NOW() AND c.due_date <= DATE_ADD(NOW(), INTERVAL 7 DAY) THEN 1 ELSE 0 END as is_due_soon
+        FROM (
+          SELECT user_id, card_id FROM card_assigners
+          UNION
+          SELECT assigned_by_user_id AS user_id, card_id FROM card_members WHERE assigned_by_user_id IS NOT NULL
+          UNION
+          SELECT user_id, card_id FROM activity_log WHERE action_type = 'created_card' AND card_id IS NOT NULL AND user_id IS NOT NULL
+        ) ca
+        JOIN cards c ON ca.card_id = c.id
+        JOIN lists l ON c.list_id = l.id
+        JOIN boards b ON l.board_id = b.id AND b.is_archived = 0
+        JOIN workspaces w ON b.workspace_id = w.id
+        WHERE b.workspace_id IN (?)
+          ${boardClause}
+          ${timeframeClause}
+          AND EXISTS (
+            SELECT 1 FROM card_members cm2
+            WHERE cm2.card_id = c.id AND cm2.user_id != ca.user_id
+          )
+        ORDER BY c.created_at DESC`,
+        [activeWsIds, ...boardParam]
+      );
+
+      const userCreatedCardsMap = {};
+      createdCardsRes.forEach((row) => {
+        if (!userCreatedCardsMap[row.user_id]) userCreatedCardsMap[row.user_id] = [];
+        const isDone = Boolean(row.is_effectively_complete);
+        const isArchived = Boolean(row.is_archived);
+        const isOverdue = Boolean(row.is_overdue);
+        const isDueSoon = Boolean(row.is_due_soon);
+        const stage = classifyTaskStage(row.list_name, isDone, isArchived);
+
+        userCreatedCardsMap[row.user_id].push({
+          id: row.id,
+          title: row.title,
+          description: extractPlainText(row.description),
+          due_date: row.due_date,
+          is_complete: isDone,
+          is_archived: isArchived,
+          is_overdue: isOverdue,
+          is_due_soon: isDueSoon,
+          is_self_assigned: Boolean(row.is_self_assigned),
+          list_id: row.list_id,
+          list_name: row.list_name,
+          stage: stage,
+          board_id: row.board_id,
+          board_name: row.board_name,
+          workspace_id: row.workspace_id,
+          workspace_name: row.workspace_name,
+          created_at: row.created_at,
+          members: cardMembersMap[row.id] || []
+        });
+      });
+
+      membersWorkload = membersWorkloadRes.map((m) => {
+        const assigned = Number(m.assigned_tasks || 0);
+        const completed = Number(m.completed_tasks || 0);
+        const archived = Number(m.archived_tasks || 0);
+        const overdue = Number(m.overdue_tasks || 0);
+        const inProgress = Number(m.in_progress_tasks || 0);
+        const todo = Number(m.todo_tasks || 0);
+        const review = Number(m.review_tasks || 0);
+        const userTasks = userTasksMap[m.id] || [];
+
+        const userCreatedCards = userCreatedCardsMap[m.id] || [];
+        const createdTasksCount = userCreatedCards.length;
+        const createdCompletedCount = userCreatedCards.filter((t) => t.is_complete).length;
+        const createdArchivedCount = userCreatedCards.filter((t) => t.is_archived).length;
+        const createdTodoCount = userCreatedCards.filter((t) => t.stage === 'todo' && !t.is_complete && !t.is_archived).length;
+        const createdReviewCount = userCreatedCards.filter((t) => t.stage === 'review' && !t.is_complete && !t.is_archived).length;
+        const createdInProgressCount = userCreatedCards.filter((t) => t.stage === 'in_progress' && !t.is_complete && !t.is_archived).length;
+        const createdOverdueCount = userCreatedCards.filter((t) => t.is_overdue).length;
+        const createdResolutionRate = createdTasksCount > 0 ? Math.round((createdCompletedCount / createdTasksCount) * 100) : 0;
+
+        // Combined unique involvement (assigned + delegated/created without double-counting)
+        const combinedMap = new Map();
+        userTasks.forEach((t) => combinedMap.set(t.id, t));
+        userCreatedCards.forEach((t) => {
+          if (!combinedMap.has(t.id)) combinedMap.set(t.id, t);
+        });
+        const combinedCards = Array.from(combinedMap.values());
+        const combinedTasksCount = combinedCards.length;
+        const combinedCompletedCount = combinedCards.filter((t) => t.is_complete).length;
+        const combinedArchivedCount = combinedCards.filter((t) => t.is_archived).length;
+        const combinedTodoCount = combinedCards.filter((t) => t.stage === 'todo' && !t.is_complete && !t.is_archived).length;
+        const combinedReviewCount = combinedCards.filter((t) => t.stage === 'review' && !t.is_complete && !t.is_archived).length;
+        const combinedInProgressCount = combinedCards.filter((t) => t.stage === 'in_progress' && !t.is_complete && !t.is_archived).length;
+        const combinedOverdueCount = combinedCards.filter((t) => t.is_overdue).length;
+        const combinedCompletionRate = combinedTasksCount > 0 ? Math.round((combinedCompletedCount / combinedTasksCount) * 100) : 0;
+
+        // Board distribution for this user
+        const userBoardsMap = {};
+        userTasks.forEach((t) => {
+          if (!userBoardsMap[t.board_id]) {
+            userBoardsMap[t.board_id] = {
+              id: t.board_id,
+              name: t.board_name,
+              workspace_id: t.workspace_id,
+              workspace_name: t.workspace_name,
+              task_count: 0,
+              completed_count: 0,
+              archived_count: 0
+            };
+          }
+          userBoardsMap[t.board_id].task_count++;
+          if (t.is_complete) userBoardsMap[t.board_id].completed_count++;
+          if (t.is_archived) userBoardsMap[t.board_id].archived_count++;
+        });
+        const userBoards = Object.values(userBoardsMap);
+        const dueSoon = userTasks.filter((t) => t.is_due_soon).length;
+        const selfAssignedCount = userTasks.filter((t) => t.is_self_assigned).length;
+
+        return {
+          id: m.id,
+          name: m.name,
+          email: m.email,
+          avatar_url: m.avatar_url,
+          role: m.role_name || 'Member',
+          assigned_tasks: assigned,
+          self_assigned_tasks: selfAssignedCount,
+          todo_tasks: todo,
+          in_progress_tasks: inProgress,
+          review_tasks: review,
+          completed_tasks: completed,
+          archived_tasks: archived,
+          overdue_tasks: overdue,
+          due_soon_tasks: dueSoon,
+          completion_rate: assigned > 0 ? Math.round((completed / assigned) * 100) : 0,
+          created_tasks: createdTasksCount,
+          created_completed_tasks: createdCompletedCount,
+          created_archived_tasks: createdArchivedCount,
+          created_todo_tasks: createdTodoCount,
+          created_in_progress_tasks: createdInProgressCount,
+          created_review_tasks: createdReviewCount,
+          created_overdue_tasks: createdOverdueCount,
+          created_resolution_rate: createdResolutionRate,
+          combined_tasks: combinedTasksCount,
+          combined_completed_tasks: combinedCompletedCount,
+          combined_archived_tasks: combinedArchivedCount,
+          combined_todo_tasks: combinedTodoCount,
+          combined_in_progress_tasks: combinedInProgressCount,
+          combined_review_tasks: combinedReviewCount,
+          combined_overdue_tasks: combinedOverdueCount,
+          combined_completion_rate: combinedCompletionRate,
+          created_cards: userCreatedCards,
+          boards: userBoards,
+          tasks: userTasks
+        };
+      });
     }
+
 
     // 8. Overdue Tasks detailed list
     const overdueTasksRes = await req.db.query(
@@ -3170,113 +3427,12 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         unlabeled_tasks: unlabeledCount
       },
       members_workload: canViewTeam ? membersWorkload : [],
-      team_meta: canViewTeam ? teamMeta : null,
       overdue_tasks_list: overdueTasksList,
       all_tasks_list: allTasksList,
       velocity: past7Days,
       can_view_team: Boolean(canViewTeam),
       can_export: Boolean(canExport)
     });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// GET /api/workspaces/:id/reports/team/:userId/details - Lazy-loaded member contribution details for drawer
-router.get('/:id/reports/team/:userId/details', requireAuth, async (req, res, next) => {
-  try {
-    const rawWsParam = req.params.id;
-    const rawQueryWsId = req.query.workspace_id;
-    const targetUserId = Number(req.params.userId);
-    if (!targetUserId || Number.isNaN(targetUserId)) {
-      return res.status(400).json({ error: { message: 'Invalid user ID', code: 'BAD_REQUEST' } });
-    }
-
-    let specificWorkspaceId = null;
-    if (rawWsParam && rawWsParam !== 'all' && !isNaN(Number(rawWsParam))) {
-      specificWorkspaceId = Number(rawWsParam);
-    } else if (rawQueryWsId && rawQueryWsId !== 'all' && !isNaN(Number(rawQueryWsId))) {
-      specificWorkspaceId = Number(rawQueryWsId);
-    }
-
-    const boardId = req.query.board_id && req.query.board_id !== 'all' ? Number(req.query.board_id) : null;
-    const timeframe = req.query.timeframe || 'all';
-    const limit = req.query.limit ? Number(req.query.limit) : 25;
-    const offset = req.query.offset ? Number(req.query.offset) : 0;
-    const currentUserId = req.user.id;
-
-    const userWorkspaces = await req.db.query(
-      `SELECT w.id, w.name
-       FROM workspaces w
-       JOIN workspace_members wm ON w.id = wm.workspace_id
-       WHERE wm.user_id = ?
-       ORDER BY w.id ASC`,
-      [currentUserId]
-    );
-
-    if (userWorkspaces.length === 0) {
-      return res.status(403).json({ error: { message: 'Access denied: You are not a member of any workspace', code: 'FORBIDDEN' } });
-    }
-
-    const allowedWorkspaces = [];
-    for (const uw of userWorkspaces) {
-      const wsId = Number(uw.id);
-      if (isNaN(wsId) || wsId <= 0) continue;
-      const hasReportPerm = await userHasPermission(currentUserId, wsId, 'report.view_project', req.db, null, req);
-      if (hasReportPerm && !allowedWorkspaces.some((w) => w.id === wsId)) {
-        allowedWorkspaces.push({ id: wsId, name: uw.name });
-      }
-    }
-
-    if (allowedWorkspaces.length === 0) {
-      return res.status(403).json({ error: { message: "Forbidden: Missing required permission 'report.view_project'", code: 'FORBIDDEN' } });
-    }
-
-    if (specificWorkspaceId && !allowedWorkspaces.some((w) => w.id === specificWorkspaceId)) {
-      return res.status(403).json({ error: { message: "Forbidden: Missing required permission 'report.view_project' for this workspace", code: 'FORBIDDEN' } });
-    }
-
-    const activeWsIds = specificWorkspaceId ? [specificWorkspaceId] : allowedWorkspaces.map((w) => w.id);
-
-    let canViewTeam = false;
-    for (const wsId of activeWsIds) {
-      if (await userHasPermission(currentUserId, wsId, 'report.view_team', req.db, null, req)) {
-        canViewTeam = true;
-        break;
-      }
-    }
-
-    if (!canViewTeam) {
-      return res.status(403).json({ error: { message: "Forbidden: Missing required permission 'report.view_team'", code: 'FORBIDDEN' } });
-    }
-
-    let allowedBoardIds = [];
-    for (const wsId of activeWsIds) {
-      const bIds = await accessibleBoardIds(currentUserId, wsId, 'project.view', req.db);
-      for (const bId of bIds) {
-        if (!allowedBoardIds.includes(bId)) allowedBoardIds.push(bId);
-      }
-    }
-
-    if (allowedBoardIds.length === 0) {
-      return res.json({ owned_cards: [], quality_cards: [], pagination: { limit, offset } });
-    }
-
-    if (boardId && !allowedBoardIds.includes(boardId)) {
-      return res.status(403).json({ error: { message: 'Access denied: not authorized to view reports for this project', code: 'FORBIDDEN' } });
-    }
-
-    const details = await getMemberContributionDetails(req.db, {
-      targetUserId,
-      activeWsIds,
-      allowedBoardIds,
-      boardId,
-      timeframe,
-      limit,
-      offset
-    });
-
-    return res.json(details);
   } catch (err) {
     next(err);
   }
