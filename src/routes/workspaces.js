@@ -5921,7 +5921,7 @@ router.get('/:id/daily-tracker/people', requireAuth, requirePermission('daily_tr
     let members = [];
     if (hasViewPeople) {
       members = await req.db.query(
-        `SELECT u.id, u.name, u.email, u.avatar_url, r.name as role_name
+        `SELECT u.id, u.name, u.email, u.avatar_url, u.is_tester, r.name as role_name
          FROM workspace_members wm
          JOIN users u ON wm.user_id = u.id
          JOIN roles r ON wm.role_id = r.id
@@ -5932,7 +5932,7 @@ router.get('/:id/daily-tracker/people', requireAuth, requirePermission('daily_tr
     } else {
       // Regular members see only themselves
       members = await req.db.query(
-        `SELECT u.id, u.name, u.email, u.avatar_url, r.name as role_name
+        `SELECT u.id, u.name, u.email, u.avatar_url, u.is_tester, r.name as role_name
          FROM workspace_members wm
          JOIN users u ON wm.user_id = u.id
          JOIN roles r ON wm.role_id = r.id
@@ -6230,6 +6230,7 @@ router.get('/:id/daily-tracker/people', requireAuth, requirePermission('daily_tr
         name: m.name,
         email: m.email,
         avatar_url: m.avatar_url,
+        is_tester: Boolean(m.is_tester),
         role: m.role_name,
         state,
         state_severity: stateSeverity,
