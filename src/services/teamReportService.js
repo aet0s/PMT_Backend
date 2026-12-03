@@ -125,12 +125,12 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
 
   if (rosterRes.length === 0) return [];
 
-  // 2. Delivery metrics (assigned, completed via card_completed_by or fallback, open, overdue) - excludes archived from open/overdue
+  // 2. Delivery metrics (assigned & completed include archived cards; open & overdue exclude archived)
   const deliveryRes = await db.query(
     `SELECT
        cm.user_id,
-       COUNT(DISTINCT CASE WHEN c.is_archived = 0 ${cardTimeClause} THEN c.id END) AS assigned_in_period,
-       COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsDone('c', 'l')} ${cardTimeClause}
+       COUNT(DISTINCT CASE WHEN 1=1 ${cardTimeClause} THEN c.id END) AS assigned_in_period,
+       COUNT(DISTINCT CASE WHEN ${sqlIsDone('c', 'l')} ${cardTimeClause}
          AND (
            EXISTS (SELECT 1 FROM card_completed_by ccb WHERE ccb.card_id = c.id AND ccb.user_id = cm.user_id)
            OR (
@@ -150,12 +150,12 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
     [activeWsIds, targetBoardIds]
   );
 
-  // 3. QA / Tester metrics: cards raised for others (excluding self-only & archived from open counts)
+  // 3. QA / Tester metrics: cards raised for others (raised & verified include archived; open counts exclude archived)
   const qaRes = await db.query(
     `SELECT
        ra.user_id,
-       COUNT(DISTINCT CASE WHEN c.is_archived = 0 ${raisedTimeClause} THEN c.id END) AS raised_in_period,
-       COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsDone('c', 'l')} ${raisedTimeClause} THEN c.id END) AS verified_closed,
+       COUNT(DISTINCT CASE WHEN 1=1 ${raisedTimeClause} THEN c.id END) AS raised_in_period,
+       COUNT(DISTINCT CASE WHEN ${sqlIsDone('c', 'l')} ${raisedTimeClause} THEN c.id END) AS verified_closed,
        COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsNotDone('c', 'l')} AND ${sqlIsReviewListName('l.name')} THEN c.id END) AS awaiting_verification,
        COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsNotDone('c', 'l')} THEN c.id END) AS open_raised,
        COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsNotDone('c', 'l')} AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN c.id END) AS open_overdue
