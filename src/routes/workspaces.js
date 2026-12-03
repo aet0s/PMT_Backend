@@ -2205,7 +2205,7 @@ router.get('/:id/archived', requireAuth, requirePermission('archive.view'), asyn
     );
 
     const cards = await req.db.query(
-      `SELECT c.*, l.name as list_name, b.name as board_name
+      `SELECT c.*, l.name as list_name, l.is_archived as list_is_archived, b.name as board_name, b.is_archived as board_is_archived
        FROM cards c
        JOIN lists l ON c.list_id = l.id
        JOIN boards b ON l.board_id = b.id

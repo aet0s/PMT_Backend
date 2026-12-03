@@ -551,7 +551,8 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
 
   try {
     const oldCardRes = await req.db.query(
-      `SELECT c.*, l.board_id, l.name as list_name, b.name as board_name, b.workspace_id 
+      `SELECT c.*, l.board_id, l.name as list_name, l.is_archived as list_is_archived,
+              b.name as board_name, b.workspace_id, b.is_archived as board_is_archived
        FROM cards c 
        JOIN lists l ON c.list_id = l.id 
        JOIN boards b ON l.board_id = b.id 
@@ -563,6 +564,26 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
       return res.status(404).json({ error: { message: 'Card not found', code: 'NOT_FOUND' } });
     }
     const oldCard = oldCardRes[0];
+
+    // Prevent restoring a card into an archived board or archived list (otherwise it disappears from both Archive and active views)
+    if (is_archived === false) {
+      if (Boolean(oldCard.board_is_archived)) {
+        return res.status(409).json({
+          error: {
+            message: 'Cannot restore card because its board is archived. Please restore the board first.',
+            code: 'BOARD_ARCHIVED'
+          }
+        });
+      }
+      if (Boolean(oldCard.list_is_archived)) {
+        return res.status(409).json({
+          error: {
+            message: 'Cannot restore card because its list is archived. Please restore the list first.',
+            code: 'LIST_ARCHIVED'
+          }
+        });
+      }
+    }
 
     // Fetch caller's board or workspace role and authoritative Company Owner status
     const isTopLevel = await checkIsManagerOrOwner(req.db, req.user.id, oldCard.workspace_id, oldCard.board_id, req.tenant);
