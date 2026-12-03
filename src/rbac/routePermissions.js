@@ -74,6 +74,7 @@ const ROUTE_PERMISSIONS = new Map([
   ['GET /api/workspaces/:id/invitations',                             { permission: 'member.view',                scope: 'company' }],
   ['GET /api/workspaces/:id/activity',                                { permission: 'activity.view',              scope: 'company' }],
   ['GET /api/workspaces/:id/reports',                                 { permission: 'report.view_project',        scope: 'project', note: 'filtered internally by accessibleBoardIds' }],
+  ['GET /api/workspaces/:id/reports/members/:userId',                 { permission: 'report.view_team',           scope: 'project', note: 'requires report.view_project and report.view_team; filtered internally by accessibleBoardIds' }],
   ['GET /api/workspaces/:id/archived',                                { permission: 'archive.view',               scope: 'company' }],
   ['PATCH /api/workspaces/:id/members/:userId/role',                  { permission: 'member.assign_role',         scope: 'company', note: 'accepts member.assign_role or role.assign' }],
   ['DELETE /api/workspaces/:id/members/:userId',                      { permission: 'member.remove',              scope: 'company' }],
