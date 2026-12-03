@@ -2015,6 +2015,23 @@
     "isPublic": false
   },
   {
+    "name": "workspaces.reports.team",
+    "domain": "workspaces",
+    "requireAuth": true,
+    "permission": "report.view_team",
+    "schemaFields": [
+      "workspace_id",
+      "board_id",
+      "timeframe",
+      "page",
+      "limit",
+      "search",
+      "needs_attention"
+    ],
+    "tenantScope": "tenant",
+    "isPublic": false
+  },
+  {
     "name": "workspaces.roles.create",
     "domain": "workspaces",
     "requireAuth": true,

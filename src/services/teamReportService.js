@@ -429,6 +429,72 @@ async function getMemberReportDetails(db, {
   };
 }
 
+
+const STATUS_ORDER = {
+  at_risk: 0,
+  needs_attention: 1,
+  on_track: 2,
+  no_work: 3
+};
+
+/**
+ * Computes paginated Team Report (default 20 members per page) with server-side search & needs_attention filtering.
+ */
+async function computeTeamReportPaginated(db, {
+  activeWsIds,
+  allowedBoardIds,
+  boardId = null,
+  timeframe = 'all',
+  page = 1,
+  limit = 20,
+  search = '',
+  needsAttentionOnly = false
+}) {
+  const allMembers = await computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId, timeframe });
+
+  // Sort deterministically: status priority (at_risk -> needs_attention -> on_track -> no_work), then name
+  const sorted = [...allMembers].sort((a, b) => {
+    const pa = STATUS_ORDER[a.status?.code] ?? 9;
+    const pb = STATUS_ORDER[b.status?.code] ?? 9;
+    if (pa !== pb) return pa - pb;
+    return (a.name || '').localeCompare(b.name || '');
+  });
+
+  const attentionCount = sorted.filter(
+    (m) => m.status?.code === 'needs_attention' || m.status?.code === 'at_risk'
+  ).length;
+
+  const q = String(search || '').trim().toLowerCase();
+  const filtered = sorted.filter((m) => {
+    if (q && !(m.name || '').toLowerCase().includes(q) && !(m.email || '').toLowerCase().includes(q)) {
+      return false;
+    }
+    if (needsAttentionOnly && m.status?.code !== 'needs_attention' && m.status?.code !== 'at_risk') {
+      return false;
+    }
+    return true;
+  });
+
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const safePage = Math.max(1, Math.min(totalPages, Number(page) || 1));
+  const offset = (safePage - 1) * safeLimit;
+  const members = filtered.slice(offset, offset + safeLimit);
+
+  return {
+    members,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      total_pages: totalPages,
+      attention_count: attentionCount,
+      total_all_members: sorted.length
+    }
+  };
+}
+
 module.exports = {
   DONE_LIST_NAMES,
   TEAM_REPORT_THRESHOLDS,
@@ -438,5 +504,6 @@ module.exports = {
   computeStatus,
   buildSummary,
   computeTeamReport,
+  computeTeamReportPaginated,
   getMemberReportDetails
 };

@@ -1005,6 +1005,12 @@
     {
       "file": "workspaces.js",
       "method": "GET",
+      "subpath": "/:id/reports/team",
+      "fullPath": "/api/workspaces/:id/reports/team"
+    },
+    {
+      "file": "workspaces.js",
+      "method": "GET",
       "subpath": "/:id/reports/members/:userId",
       "fullPath": "/api/workspaces/:id/reports/members/:userId"
     },
@@ -1153,5 +1159,5 @@
       "fullPath": "/api/workspaces/:id/leave-days/:leaveId"
     }
   ],
-  "count": 192
+  "count": 193
 }

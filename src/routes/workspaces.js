@@ -28,7 +28,7 @@ const {
 const { revokeAllSessions } = require('../services/sessionService');
 const { deactivateUserSubscriptions } = require('../services/pushService');
 const { logAuthEvent } = require('../services/authAudit');
-const { computeTeamReport, getMemberReportDetails } = require('../services/teamReportService');
+const { computeTeamReport, computeTeamReportPaginated, getMemberReportDetails } = require('../services/teamReportService');
 const { validatePassword, generateCompliantPassword } = require('../utils/passwordPolicy');
 const { canResetTarget, isOwnerRole, getRoleRank, isReservedRoleName } = require('../utils/roleRank');
 const { syncCompanyOwners, isCompanyOwner } = require('../utils/syncCompanyOwners');
@@ -2919,15 +2919,26 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
     );
     const unassignedCount = Number(unassignedRes[0]?.unassigned_tasks || 0);
 
-    // 8. Member workload (strictly gated by report.view_team - simplified, fair peer-group metrics)
+    // 8. Member workload (strictly gated by report.view_team - server-paginated 20/page)
     let membersWorkload = [];
+    let teamPagination = null;
     if (canViewTeam) {
-      membersWorkload = await computeTeamReport(req.db, {
+      const teamPage = req.query.team_page ? Number(req.query.team_page) : 1;
+      const teamLimit = req.query.team_limit ? Number(req.query.team_limit) : 20;
+      const teamSearch = req.query.team_search || '';
+      const needsAttention = req.query.needs_attention === '1' || req.query.needs_attention === 'true';
+      const paged = await computeTeamReportPaginated(req.db, {
         activeWsIds,
         allowedBoardIds,
         boardId,
-        timeframe
+        timeframe,
+        page: teamPage,
+        limit: teamLimit,
+        search: teamSearch,
+        needsAttentionOnly: needsAttention
       });
+      membersWorkload = paged.members;
+      teamPagination = paged.pagination;
     }
 
     // 8. Overdue Tasks detailed list
@@ -3147,7 +3158,7 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         overdue_rate: overdueRate,
         avg_cycle_days: avgCycleDays,
         total_boards: boardsRes.length,
-        total_members: membersWorkload.length,
+        total_members: teamPagination ? teamPagination.total_all_members : membersWorkload.length,
         unassigned_tasks: unassignedCount
       },
       boards: boardsRes,
@@ -3168,12 +3179,102 @@ router.get('/:id/reports', requireAuth, async (req, res, next) => {
         unlabeled_tasks: unlabeledCount
       },
       members_workload: canViewTeam ? membersWorkload : [],
+      team_pagination: canViewTeam ? teamPagination : null,
       overdue_tasks_list: overdueTasksList,
       all_tasks_list: allTasksList,
       velocity: past7Days,
       can_view_team: Boolean(canViewTeam),
       can_export: Boolean(canExport)
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/workspaces/:id/reports/team - Server-paginated Team Report (20 per page)
+router.get('/:id/reports/team', requireAuth, async (req, res, next) => {
+  try {
+    const rawWsParam = req.params.id;
+    const rawQueryWsId = req.query.workspace_id;
+    let specificWorkspaceId = null;
+    if (rawWsParam && rawWsParam !== 'all' && !isNaN(Number(rawWsParam))) {
+      specificWorkspaceId = Number(rawWsParam);
+    } else if (rawQueryWsId && rawQueryWsId !== 'all' && !isNaN(Number(rawQueryWsId))) {
+      specificWorkspaceId = Number(rawQueryWsId);
+    }
+
+    const boardId = req.query.board_id && req.query.board_id !== 'all' ? Number(req.query.board_id) : null;
+    const timeframe = req.query.timeframe || 'all';
+    const page = req.query.page ? Number(req.query.page) : 1;
+    const limit = req.query.limit ? Number(req.query.limit) : 20;
+    const search = req.query.search || '';
+    const needsAttentionOnly = req.query.needs_attention === '1' || req.query.needs_attention === 'true';
+    const currentUserId = req.user.id;
+
+    const userWorkspaces = await req.db.query(
+      `SELECT w.id, w.name
+       FROM workspaces w
+       JOIN workspace_members wm ON w.id = wm.workspace_id
+       WHERE wm.user_id = ?
+       ORDER BY w.id ASC`,
+      [currentUserId]
+    );
+    if (userWorkspaces.length === 0) {
+      return res.status(403).json({ error: { message: 'Access denied: You are not a member of any workspace', code: 'FORBIDDEN' } });
+    }
+
+    const allowedWorkspaces = [];
+    for (const uw of userWorkspaces) {
+      const wsId = Number(uw.id);
+      if (isNaN(wsId) || wsId <= 0) continue;
+      if (await userHasPermission(currentUserId, wsId, 'report.view_project', req.db, null, req)) {
+        if (!allowedWorkspaces.some((w) => w.id === wsId)) allowedWorkspaces.push({ id: wsId, name: uw.name });
+      }
+    }
+    if (allowedWorkspaces.length === 0) {
+      return res.status(403).json({ error: { message: "Forbidden: Missing required permission 'report.view_project'", code: 'FORBIDDEN' } });
+    }
+    if (specificWorkspaceId && !allowedWorkspaces.some((w) => w.id === specificWorkspaceId)) {
+      return res.status(403).json({ error: { message: "Forbidden: Missing required permission 'report.view_project' for this workspace", code: 'FORBIDDEN' } });
+    }
+
+    const activeWsIds = specificWorkspaceId ? [specificWorkspaceId] : allowedWorkspaces.map((w) => w.id);
+    let canViewTeam = false;
+    for (const wsId of activeWsIds) {
+      if (await userHasPermission(currentUserId, wsId, 'report.view_team', req.db, null, req)) {
+        canViewTeam = true;
+        break;
+      }
+    }
+    if (!canViewTeam) {
+      return res.status(403).json({ error: { message: "Forbidden: Missing required permission 'report.view_team'", code: 'FORBIDDEN' } });
+    }
+
+    let allowedBoardIds = [];
+    for (const wsId of activeWsIds) {
+      const bIds = await accessibleBoardIds(currentUserId, wsId, 'project.view', req.db);
+      for (const bId of bIds) {
+        if (!allowedBoardIds.includes(bId)) allowedBoardIds.push(bId);
+      }
+    }
+    if (allowedBoardIds.length === 0) {
+      return res.json({ members: [], pagination: { page: 1, limit, total: 0, total_pages: 1, attention_count: 0, total_all_members: 0 } });
+    }
+    if (boardId && !allowedBoardIds.includes(boardId)) {
+      return res.status(403).json({ error: { message: 'Access denied: not authorized to view reports for this project', code: 'FORBIDDEN' } });
+    }
+
+    const result = await computeTeamReportPaginated(req.db, {
+      activeWsIds,
+      allowedBoardIds,
+      boardId,
+      timeframe,
+      page,
+      limit,
+      search,
+      needsAttentionOnly
+    });
+    return res.json(result);
   } catch (err) {
     next(err);
   }
