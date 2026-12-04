@@ -342,7 +342,7 @@ async function getMemberReportDetails(db, {
        AND EXISTS (SELECT 1 FROM card_members cm2 WHERE cm2.card_id = c.id AND cm2.user_id != ?)
        ${timeClause}
      ORDER BY c.is_archived ASC, is_overdue DESC, is_done ASC, c.due_date ASC, c.id DESC
-     LIMIT 100`,
+     LIMIT 500`,
     [targetUserId, targetUserId, targetUserId, activeWsIds, targetBoardIds, targetUserId]
   ) : [];
 
@@ -365,15 +365,22 @@ async function getMemberReportDetails(db, {
        AND b.id IN (?)
        ${timeClause}
      ORDER BY c.is_archived ASC, is_overdue DESC, is_done ASC, c.due_date ASC, c.id DESC
-     LIMIT 100`,
+     LIMIT 500`,
     [targetUserId, activeWsIds, targetBoardIds]
   );
 
-  // Merge without duplicates (preferring 'raised' relation_kind for testers)
+  // Merge without duplicates while preserving both is_raised & is_assigned flags
   const cardMap = new Map();
-  raisedRows.forEach((r) => cardMap.set(Number(r.id), r));
+  raisedRows.forEach((r) => {
+    cardMap.set(Number(r.id), { ...r, is_raised: true, is_assigned: false });
+  });
   assignedRows.forEach((r) => {
-    if (!cardMap.has(Number(r.id))) cardMap.set(Number(r.id), r);
+    const id = Number(r.id);
+    if (cardMap.has(id)) {
+      cardMap.get(id).is_assigned = true;
+    } else {
+      cardMap.set(id, { ...r, is_raised: false, is_assigned: true });
+    }
   });
 
   const mergedRows = Array.from(cardMap.values());
@@ -425,6 +432,8 @@ async function getMemberReportDetails(db, {
       is_done: isDone,
       is_overdue: isOverdue,
       relation_kind: r.relation_kind,
+      is_raised: Boolean(r.is_raised),
+      is_assigned: Boolean(r.is_assigned),
       status_chip: statusChip,
       assignees: assigneesMap[r.id] || []
     };
