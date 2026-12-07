@@ -585,7 +585,7 @@ async function exportAuditEvents(req, res, next) {
     res.setHeader('Content-Disposition', `attachment; filename="audit-export-ws-${workspaceId}.csv"`);
 
     const filterSummaryLines = [
-      `# TASKFLOW AUDIT LOG EXPORT`,
+      `# MERIDIAN AUDIT LOG EXPORT`,
       `# Workspace ID: ${workspaceId}`,
       `# Exported At: ${new Date().toISOString()} (UTC)`,
       `# Workspace Timezone: ${wsTimezone}`,

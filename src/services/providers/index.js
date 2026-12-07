@@ -42,8 +42,8 @@ class ConsoleEmailProvider {
     const ws = workspaceName || comp;
     const inviter = inviterName || 'A team administrator';
     const role = roleName || 'Team Member';
-    const subject = `You've been invited to join ${ws} on TaskFlow`;
-    const plainText = `Hello,\n\n${inviter} has invited you to join ${ws} (${comp}) as a ${role}.\n\nAccept your invitation and activate your account using the link below:\n${inviteUrl}\n\nThis invitation link expires in 7 days.\n\nWelcome aboard,\nTaskFlow Team`;
+    const subject = `You've been invited to join ${ws} on Meridian`;
+    const plainText = `Hello,\n\n${inviter} has invited you to join ${ws} (${comp}) as a ${role}.\n\nAccept your invitation and activate your account using the link below:\n${inviteUrl}\n\nThis invitation link expires in 7 days.\n\nWelcome aboard,\nMeridian Team`;
     const html = buildInvitationHtml({ inviterName: inviter, companyName: comp, workspaceName: ws, roleName: role, inviteUrl });
     return this.sendMessage(to, subject, plainText, { ...options, html, purpose: 'workspace_invitation' });
   }
@@ -63,7 +63,7 @@ function buildInvitationHtml({ inviterName, companyName, workspaceName, roleName
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 36px 28px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 20px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
       <div style="text-align: center; margin-bottom: 24px;">
         <div style="display: inline-block; padding: 12px 20px; background: #4f46e5; border-radius: 14px; color: #ffffff; font-weight: 800; font-size: 20px; letter-spacing: -0.5px;">
-          TaskFlow
+          Meridian
         </div>
       </div>
       <h2 style="font-size: 22px; font-weight: 800; color: #0f172a; margin: 0 0 12px 0; text-align: center; letter-spacing: -0.5px;">
@@ -105,7 +105,7 @@ function buildInvitationHtml({ inviterName, companyName, workspaceName, roleName
       </div>
 
       <p style="font-size: 11px; color: #94a3b8; text-align: center; margin-top: 28px; margin-bottom: 0;">
-        Secure Team Collaboration • TaskFlow Workspace
+        Secure Team Collaboration • Meridian Workspace
       </p>
     </div>
   `;
@@ -153,18 +153,18 @@ class SmtpEmailProvider {
 
     if (this.transporter && process.env.NODE_ENV !== 'test' && process.env.EMAIL_PROVIDER !== 'console') {
       try {
-        const from = process.env.EMAIL_FROM || `"TaskFlow" <${process.env.SMTP_USER}>`;
+        const from = process.env.EMAIL_FROM || `"Meridian" <${process.env.SMTP_USER}>`;
         const isReset = metadata.purpose === 'password_reset';
         const title = isReset ? 'Reset Your Password' : 'Verify Your Email';
         const subtext = isReset
-          ? 'We received a request to reset your password for your TaskFlow account. Enter this 6-digit verification code to choose a new password:'
-          : 'Welcome to TaskFlow! Enter this 6-digit verification code to verify your email and complete your registration:';
+          ? 'We received a request to reset your password for your Meridian account. Enter this 6-digit verification code to choose a new password:'
+          : 'Welcome to Meridian! Enter this 6-digit verification code to verify your email and complete your registration:';
 
         const html = `
           <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 36px 28px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 20px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
             <div style="text-align: center; margin-bottom: 24px;">
               <div style="display: inline-block; padding: 12px 18px; background: #4f46e5; border-radius: 14px; color: #ffffff; font-weight: 800; font-size: 20px; letter-spacing: -0.5px;">
-                TaskFlow
+                Meridian
               </div>
             </div>
             <h2 style="font-size: 22px; font-weight: 800; color: #0f172a; margin: 0 0 10px 0; text-align: center; letter-spacing: -0.5px;">${title}</h2>
@@ -179,7 +179,7 @@ class SmtpEmailProvider {
               </p>
             </div>
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin-top: 28px; margin-bottom: 0;">
-              Secure Authentication System • TaskFlow Workspace
+              Secure Authentication System • Meridian Workspace
             </p>
           </div>
         `;
@@ -221,7 +221,7 @@ class SmtpEmailProvider {
 
     if (this.transporter && process.env.NODE_ENV !== 'test' && process.env.EMAIL_PROVIDER !== 'console') {
       try {
-        const from = process.env.EMAIL_FROM || `"TaskFlow" <${process.env.SMTP_USER}>`;
+        const from = process.env.EMAIL_FROM || `"Meridian" <${process.env.SMTP_USER}>`;
         const sendPromise = this.transporter.sendMail({
           from,
           to,
@@ -250,8 +250,8 @@ class SmtpEmailProvider {
     const ws = workspaceName || comp;
     const inviter = inviterName || 'A team administrator';
     const role = roleName || 'Team Member';
-    const subject = `You've been invited to join ${ws} on TaskFlow`;
-    const plainText = `Hello,\n\n${inviter} has invited you to join ${ws} (${comp}) as a ${role}.\n\nAccept your invitation and activate your account using the link below:\n${inviteUrl}\n\nThis invitation link expires in 7 days.\n\nWelcome aboard,\nTaskFlow Team`;
+    const subject = `You've been invited to join ${ws} on Meridian`;
+    const plainText = `Hello,\n\n${inviter} has invited you to join ${ws} (${comp}) as a ${role}.\n\nAccept your invitation and activate your account using the link below:\n${inviteUrl}\n\nThis invitation link expires in 7 days.\n\nWelcome aboard,\nMeridian Team`;
     const html = buildInvitationHtml({ inviterName: inviter, companyName: comp, workspaceName: ws, roleName: role, inviteUrl });
     return this.sendMessage(to, subject, plainText, { ...options, html, purpose: 'workspace_invitation' });
   }

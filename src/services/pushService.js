@@ -172,7 +172,7 @@ function getEventSummaryTitle(eventType) {
     'card.archived': 'Task Archived',
     'card.deleted': 'Task Deleted'
   };
-  return titleMap[eventType] || 'TaskFlow Notification';
+  return titleMap[eventType] || 'Meridian Notification';
 }
 
 /**
