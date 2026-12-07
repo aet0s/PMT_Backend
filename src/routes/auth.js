@@ -2805,9 +2805,14 @@ const handlePasswordChange = async (req, res, next) => {
       [newHash, req.user.id]
     );
 
-    // Revoke all sessions for this user (they must log in with new password or use new session)
-    await revokeAllSessions(req.db, req.user.id, 'PASSWORD_CHANGE', req);
-    await deactivateUserSubscriptions(req.db, req.user.id, 'PASSWORD_CHANGE');
+    // On forced first-time/reset password change, keep the current session active so the user proceeds straight into the app;
+    // on voluntary password changes, revoke all sessions for security.
+    if (user.must_change_password && req.user?.sessionId) {
+      await revokeAllExceptCurrent(req.db, req.user.id, req.user.sessionId, req);
+    } else {
+      await revokeAllSessions(req.db, req.user.id, 'PASSWORD_CHANGE', req);
+      await deactivateUserSubscriptions(req.db, req.user.id, 'PASSWORD_CHANGE');
+    }
 
     await logAuthEvent(req.db, {
       userId: req.user.id,

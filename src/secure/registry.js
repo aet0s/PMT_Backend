@@ -161,7 +161,7 @@ registerOperation('auth.profile.update', {
 registerOperation('auth.password.update', {
   requireAuth: true,
   schema: z.object({
-    currentPassword: z.string().min(1),
+    currentPassword: z.string().optional(),
     newPassword: z.string().min(6)
   }).passthrough(),
   handler: async (ctx, data) => {
