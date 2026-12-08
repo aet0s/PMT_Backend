@@ -6,12 +6,7 @@ const DONE_LIST_NAMES = ['done', 'completed', 'complete', 'closed', 'finished', 
 const TEAM_REPORT_THRESHOLDS = {
   minItemsForPct: 3,
   atRiskMinOverdueCount: 3,
-  atRiskMinOverduePct: 30,
-  slowFloorDays: 5,
-  slowMultiplier: 1.5,
-  atRiskFloorDays: 10,
-  atRiskMultiplier: 2.0,
-  atRiskSlowPct: 50
+  atRiskMinOverduePct: 30
 };
 
 function sqlIsDone(cardAlias = 'c', listAlias = 'l') {
@@ -60,46 +55,21 @@ function getTimeframeSql(columnExpr, timeframe) {
   return '';
 }
 
-function computeStatus({
-  totalInPeriod,
-  openCount,
-  overdueCount,
-  completedCount = 0,
-  avgCycleDays = null,
-  slowCompletedCount = 0,
-  completedLateCount = 0,
-  slowThresholdDays = TEAM_REPORT_THRESHOLDS.slowFloorDays,
-  atRiskThresholdDays = TEAM_REPORT_THRESHOLDS.atRiskFloorDays
-}) {
+function computeStatus({ totalInPeriod, openCount, overdueCount }) {
   if (totalInPeriod === 0 && openCount === 0) {
     return { code: 'no_work', label: 'No work in period' };
   }
-
-  const overduePct = openCount > 0 ? (overdueCount / openCount) * 100 : (overdueCount > 0 ? 100 : 0);
-  const slowOrLateCount = Math.max(Number(slowCompletedCount || 0), Number(completedLateCount || 0));
-  const slowOrLatePct = completedCount > 0 ? (slowOrLateCount / completedCount) * 100 : 0;
-
+  if (overdueCount === 0) {
+    return { code: 'on_track', label: 'On track' };
+  }
+  const overduePct = openCount > 0 ? (overdueCount / openCount) * 100 : 100;
   if (
     overdueCount >= TEAM_REPORT_THRESHOLDS.atRiskMinOverdueCount ||
-    overduePct > TEAM_REPORT_THRESHOLDS.atRiskMinOverduePct ||
-    (completedCount >= TEAM_REPORT_THRESHOLDS.minItemsForPct && (
-      (avgCycleDays !== null && avgCycleDays > atRiskThresholdDays) ||
-      slowOrLatePct > TEAM_REPORT_THRESHOLDS.atRiskSlowPct
-    ))
+    overduePct > TEAM_REPORT_THRESHOLDS.atRiskMinOverduePct
   ) {
     return { code: 'at_risk', label: 'At risk' };
   }
-
-  if (
-    overdueCount > 0 ||
-    (avgCycleDays !== null && avgCycleDays > slowThresholdDays) ||
-    slowCompletedCount > 0 ||
-    completedLateCount > 0
-  ) {
-    return { code: 'needs_attention', label: 'Needs attention' };
-  }
-
-  return { code: 'on_track', label: 'On track' };
+  return { code: 'needs_attention', label: 'Needs attention' };
 }
 
 function buildSummary({ isTester, metrics }) {
@@ -132,25 +102,13 @@ function buildSummary({ isTester, metrics }) {
     return open_overdue > 0 ? `${base}, ${open_overdue} overdue` : base;
   }
 
-  const {
-    assigned,
-    completed,
-    overdue,
-    completion_pct,
-    avg_cycle_days = null,
-    slow_completed_count = 0,
-    completed_late_count = 0
-  } = metrics;
+  const { assigned, completed, overdue, completion_pct } = metrics;
   if (assigned === 0 && metrics.open === 0) {
     return 'No assigned cards in this period';
   }
   const pctStr = completion_pct === null ? 'n/a' : `${completion_pct}%`;
-  const parts = [`Completed ${completed} of ${assigned} assigned (${pctStr})`];
-  if (overdue > 0) parts.push(`${overdue} overdue`);
-  if (avg_cycle_days !== null && completed > 0) parts.push(`Avg ${avg_cycle_days}d`);
-  if (slow_completed_count > 0) parts.push(`${slow_completed_count} slow`);
-  else if (completed_late_count > 0) parts.push(`${completed_late_count} late`);
-  return parts.join(' · ');
+  const base = `Completed ${completed} of ${assigned} assigned (${pctStr})`;
+  return overdue > 0 ? `${base}, ${overdue} overdue` : base;
 }
 
 /**
@@ -185,62 +143,21 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
 
   if (rosterRes.length === 0) return [];
 
-  // 1b. Workspace benchmark cycle time (assigned -> completed) for dynamic slow-turnaround thresholds
-  const startRefSql = 'COALESCE(c.first_moved_or_assigned_at, c.created_at)';
-  const validDoneDurationSql = `c.completed_at IS NOT NULL AND c.completed_at >= ${startRefSql}`;
-  const cycleDaysSql = `TIMESTAMPDIFF(HOUR, ${startRefSql}, c.completed_at) / 24.0`;
-
-  const [wsCycleRow] = await db.query(
-    `SELECT AVG(${cycleDaysSql}) AS ws_avg_cycle_days
-     FROM cards c
-     JOIN lists l ON c.list_id = l.id
-     JOIN boards b ON l.board_id = b.id AND b.is_archived = 0
-     WHERE b.workspace_id IN (?)
-       AND b.id IN (?)
-       AND ${sqlIsDone('c', 'l')}
-       AND ${validDoneDurationSql}
-       ${cardTimeClause}`,
-    [activeWsIds, targetBoardIds]
-  );
-
-  const workspaceAvgCycleDays = wsCycleRow?.ws_avg_cycle_days != null
-    ? Math.round(Number(wsCycleRow.ws_avg_cycle_days) * 10) / 10
-    : null;
-  const slowThresholdDays = Math.round(
-    Math.max(
-      TEAM_REPORT_THRESHOLDS.slowFloorDays,
-      workspaceAvgCycleDays !== null ? workspaceAvgCycleDays * TEAM_REPORT_THRESHOLDS.slowMultiplier : 0
-    ) * 10
-  ) / 10;
-  const atRiskThresholdDays = Math.round(
-    Math.max(
-      TEAM_REPORT_THRESHOLDS.atRiskFloorDays,
-      workspaceAvgCycleDays !== null ? workspaceAvgCycleDays * TEAM_REPORT_THRESHOLDS.atRiskMultiplier : 0
-    ) * 10
-  ) / 10;
-
   // 2. Delivery metrics (assigned & completed include archived cards; open & overdue exclude archived)
-  const doneByMemberSql = `
-    ${sqlIsDone('c', 'l')} ${cardTimeClause}
-    AND (
-      EXISTS (SELECT 1 FROM card_completed_by ccb WHERE ccb.card_id = c.id AND ccb.user_id = cm.user_id)
-      OR (
-        NOT EXISTS (SELECT 1 FROM card_completed_by ccb2 WHERE ccb2.card_id = c.id)
-        AND (c.completed_by = cm.user_id OR c.completed_by IS NULL)
-      )
-    )
-  `;
-
   const deliveryRes = await db.query(
     `SELECT
        cm.user_id,
        COUNT(DISTINCT CASE WHEN 1=1 ${cardTimeClause} THEN c.id END) AS assigned_in_period,
-       COUNT(DISTINCT CASE WHEN ${doneByMemberSql} THEN c.id END) AS completed_in_period,
+       COUNT(DISTINCT CASE WHEN ${sqlIsDone('c', 'l')} ${cardTimeClause}
+         AND (
+           EXISTS (SELECT 1 FROM card_completed_by ccb WHERE ccb.card_id = c.id AND ccb.user_id = cm.user_id)
+           OR (
+             NOT EXISTS (SELECT 1 FROM card_completed_by ccb2 WHERE ccb2.card_id = c.id)
+             AND (c.completed_by = cm.user_id OR c.completed_by IS NULL)
+           )
+         ) THEN c.id END) AS completed_in_period,
        COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsNotDone('c', 'l')} THEN c.id END) AS open_now,
-       COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsNotDone('c', 'l')} AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN c.id END) AS overdue_now,
-       ROUND(AVG(CASE WHEN ${doneByMemberSql} AND ${validDoneDurationSql} THEN ${cycleDaysSql} END), 1) AS avg_cycle_days,
-       COUNT(DISTINCT CASE WHEN ${doneByMemberSql} AND ${validDoneDurationSql} AND ${cycleDaysSql} > ? THEN c.id END) AS slow_completed_count,
-       COUNT(DISTINCT CASE WHEN ${doneByMemberSql} AND c.due_date IS NOT NULL AND c.completed_at IS NOT NULL AND c.completed_at > c.due_date THEN c.id END) AS completed_late_count
+       COUNT(DISTINCT CASE WHEN c.is_archived = 0 AND ${sqlIsNotDone('c', 'l')} AND c.due_date IS NOT NULL AND c.due_date < NOW() THEN c.id END) AS overdue_now
      FROM card_members cm
      JOIN cards c ON cm.card_id = c.id
      JOIN lists l ON c.list_id = l.id
@@ -248,7 +165,7 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
      WHERE b.workspace_id IN (?)
        AND b.id IN (?)
      GROUP BY cm.user_id`,
-    [slowThresholdDays, activeWsIds, targetBoardIds]
+    [activeWsIds, targetBoardIds]
   );
 
   // 3. QA / Tester metrics: cards raised for others (raised & verified include archived; open counts exclude archived)
@@ -338,9 +255,6 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
     const completed = Number(d.completed_in_period || 0);
     const open = Number(d.open_now || 0);
     const overdue = Number(d.overdue_now || 0);
-    const avgCycleDays = d.avg_cycle_days != null ? Number(d.avg_cycle_days) : null;
-    const slowCompletedCount = Number(d.slow_completed_count || 0);
-    const completedLateCount = Number(d.completed_late_count || 0);
     const completionPct = assigned >= TEAM_REPORT_THRESHOLDS.minItemsForPct
       ? Math.round((completed / assigned) * 100)
       : null;
@@ -350,22 +264,12 @@ async function computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId = n
       completed,
       open,
       overdue,
-      completion_pct: completionPct,
-      avg_cycle_days: avgCycleDays,
-      slow_completed_count: slowCompletedCount,
-      completed_late_count: completedLateCount,
-      slow_threshold_days: slowThresholdDays
+      completion_pct: completionPct
     };
     const status = computeStatus({
       totalInPeriod: assigned,
       openCount: open,
-      overdueCount: overdue,
-      completedCount: completed,
-      avgCycleDays,
-      slowCompletedCount,
-      completedLateCount,
-      slowThresholdDays,
-      atRiskThresholdDays
+      overdueCount: overdue
     });
 
     return {
@@ -416,7 +320,6 @@ async function getMemberReportDetails(db, {
   const raisedRows = isTester ? await db.query(
     `SELECT DISTINCT
        c.id, c.title, c.due_date, c.is_complete, c.is_archived, c.created_at,
-       c.first_moved_or_assigned_at, c.completed_at,
        l.name AS list_name, l.is_done_list,
        b.id AS board_id, b.name AS board_name,
        w.id AS workspace_id, w.name AS workspace_name,
@@ -446,7 +349,6 @@ async function getMemberReportDetails(db, {
   const assignedRows = await db.query(
     `SELECT DISTINCT
        c.id, c.title, c.due_date, c.is_complete, c.is_archived, c.created_at,
-       c.first_moved_or_assigned_at, c.completed_at,
        l.name AS list_name, l.is_done_list,
        b.id AS board_id, b.name AS board_name,
        w.id AS workspace_id, w.name AS workspace_name,
@@ -498,11 +400,6 @@ async function getMemberReportDetails(db, {
     });
   }
 
-  // Also fetch computed summary row for this member (includes slow_threshold_days)
-  const allMembers = await computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId, timeframe });
-  const summaryRow = allMembers.find((m) => m.id === Number(targetUserId)) || null;
-  const slowThresholdDays = summaryRow?.metrics?.slow_threshold_days ?? TEAM_REPORT_THRESHOLDS.slowFloorDays;
-
   const cards = mergedRows.map((r) => {
     const isDone = Boolean(r.is_done);
     const isArchived = Boolean(r.is_archived);
@@ -521,17 +418,6 @@ async function getMemberReportDetails(db, {
       else statusChip = 'Open';
     }
 
-    let cycleDays = null;
-    if (isDone && r.completed_at) {
-      const startMs = new Date(r.first_moved_or_assigned_at || r.created_at).getTime();
-      const endMs = new Date(r.completed_at).getTime();
-      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
-        cycleDays = Math.round(((endMs - startMs) / (1000 * 60 * 60 * 24)) * 10) / 10;
-      }
-    }
-    const isSlow = cycleDays !== null && cycleDays > slowThresholdDays;
-    const completedLate = Boolean(isDone && r.due_date && r.completed_at && new Date(r.completed_at) > new Date(r.due_date));
-
     return {
       id: Number(r.id),
       title: r.title,
@@ -545,9 +431,6 @@ async function getMemberReportDetails(db, {
       is_archived: isArchived,
       is_done: isDone,
       is_overdue: isOverdue,
-      cycle_days: cycleDays,
-      is_slow: isSlow,
-      completed_late: completedLate,
       relation_kind: r.relation_kind,
       is_raised: Boolean(r.is_raised),
       is_assigned: Boolean(r.is_assigned),
@@ -555,6 +438,10 @@ async function getMemberReportDetails(db, {
       assignees: assigneesMap[r.id] || []
     };
   });
+
+  // Also fetch computed summary row for this member
+  const allMembers = await computeTeamReport(db, { activeWsIds, allowedBoardIds, boardId, timeframe });
+  const summaryRow = allMembers.find((m) => m.id === Number(targetUserId)) || null;
 
   return {
     member: summaryRow || {
