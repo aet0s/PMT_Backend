@@ -6687,4 +6687,27 @@ router.delete('/:id/leave-days/:leaveId', requireAuth, requirePermission('leave.
   }
 });
 
+const { computeWorkspaceDashboard } = require('../services/dashboardService');
+
+// GET /api/workspaces/:id/dashboard
+router.get('/:id/dashboard', requireAuth, async (req, res, next) => {
+  const wsId = Number(req.params.id);
+  if (!Number.isFinite(wsId) || wsId <= 0) {
+    return res.status(400).json({ error: { message: 'Invalid workspace ID', code: 'INVALID_INPUT' } });
+  }
+  try {
+    const data = await computeWorkspaceDashboard(req.db, {
+      userId: req.user.id,
+      workspaceId: wsId,
+      req
+    });
+    if (!data) {
+      return res.status(404).json({ error: { message: 'User or workspace not found', code: 'NOT_FOUND' } });
+    }
+    return res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
 module.exports = router;

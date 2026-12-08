@@ -519,6 +519,17 @@ registerOperation('workspaces.activity', {
   }
 });
 
+registerOperation('workspaces.dashboard', {
+  requireAuth: true,
+  schema: z.object({
+    workspace_id: z.coerce.number().positive()
+  }).passthrough(),
+  handler: async (ctx, data) => {
+    const { workspace_id, ...query } = data;
+    return await dispatchInternal(ctx, { method: 'GET', url: `/api/workspaces/${workspace_id}/dashboard`, query });
+  }
+});
+
 registerOperation('workspaces.reports', {
   permission: 'report.view_project',
   schema: z.object({

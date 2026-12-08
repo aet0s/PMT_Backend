@@ -546,6 +546,7 @@ module.exports = {
   TEAM_REPORT_THRESHOLDS,
   sqlIsDone,
   sqlIsNotDone,
+  sqlIsReviewListName,
   classifyListStage,
   computeStatus,
   buildSummary,
