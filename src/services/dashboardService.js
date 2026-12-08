@@ -81,7 +81,7 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
   else if (isPm) dashboardMode = 'pm';
   else if (isTester) dashboardMode = 'qa';
 
-  // 2. All accessible non-archived boards across ALL workspaces this user belongs to
+  // 2. All accessible non-archived boards in the CURRENT workspace that this user has permission on
   const accessibleBoards = await db.query(
     `SELECT DISTINCT
        b.id,
@@ -96,13 +96,14 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
      LEFT JOIN roles r ON wm.role_id = r.id OR (wm.role_id IS NULL AND wm.role = r.name)
      LEFT JOIN board_members bm ON bm.board_id = b.id AND bm.user_id = ?
      WHERE b.is_archived = 0
+       AND b.workspace_id = ?
        AND (
          bm.user_id IS NOT NULL
          OR LOWER(COALESCE(r.name, wm.role, '')) IN ('owner', 'super admin', 'admin')
          OR (wm.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM board_members bm2 WHERE bm2.board_id = b.id))
        )
      ORDER BY b.id DESC`,
-    [uid, uid]
+    [uid, uid, wsId]
   );
 
   const allBoardIds = accessibleBoards.map((b) => Number(b.id));
@@ -434,7 +435,7 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
   // 4. Management / Owner / Admin / PM Overview (only if permitted)
   let management = null;
   if (canViewManagement) {
-    const scopeBoardIds = (isOwner || isAdmin) ? allBoardIds : currentWsBoardIds;
+    const scopeBoardIds = currentWsBoardIds;
     const { days: mgmtWeekDays, startDate: mgmtWeekStart } = buildWeekDaysSkeleton();
 
     let mgmtStats = {
@@ -628,7 +629,7 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
       });
 
     management = {
-      scope: (isOwner || isAdmin) ? 'organization' : 'workspace',
+      scope: 'workspace',
       stats: mgmtStats,
       top_boards: mgmtTopBoards,
       weekly_velocity: mgmtWeekDays,
