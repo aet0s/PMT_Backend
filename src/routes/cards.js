@@ -863,8 +863,17 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
         } catch {}
         const workingDays = wsSettings?.working_days || [1, 2, 3, 4, 5];
         const holidays = wsSettings?.holidays || [];
-        const startDate = oldCard.first_moved_or_assigned_at || oldCard.created_at;
-        const openWorkingDays = calculateWorkingDaysOpen(startDate, new Date(), workingDays, holidays);
+        const sourceStageForCompletion = classifyListStage({ name: oldCard.list_name, is_done_list: oldCard.is_done_list });
+        let openWorkingDays = 0;
+        if (sourceStageForCompletion === 'review') {
+          // For cards coming from Review, only measure time spent in Review (do not blame tester/assigner for assignee's earlier time)
+          openWorkingDays = oldCard.review_at
+            ? calculateWorkingDaysOpen(oldCard.review_at, new Date(), workingDays, holidays)
+            : 0;
+        } else {
+          const startDate = oldCard.first_moved_or_assigned_at || oldCard.created_at;
+          openWorkingDays = calculateWorkingDaysOpen(startDate, new Date(), workingDays, holidays);
+        }
 
         if (openWorkingDays > 2) {
           const outcomeNote = req.body.completion_note !== undefined ? req.body.completion_note : oldCard.completion_note;
@@ -1239,8 +1248,11 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
       const targetStage = classifyListStage(targetList);
 
       const isRelevantTransition =
-        ((sourceStage === 'todo' || sourceStage === 'in_progress') && targetStage === 'review') ||
-        (sourceStage === 'review' && (targetStage === 'in_progress' || targetStage === 'done'));
+        !req.body.completion_note &&
+        (
+          ((sourceStage === 'todo' || sourceStage === 'in_progress') && targetStage === 'review') ||
+          (sourceStage === 'review' && (targetStage === 'in_progress' || targetStage === 'done'))
+        );
 
       if (isRelevantTransition) {
         try {
