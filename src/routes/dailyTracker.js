@@ -22,7 +22,9 @@ const {
   getUtcRangeForDate,
   computeUpdateHash,
   computeSilentFlags,
-  isLongTaskCovered
+  isLongTaskCovered,
+  classifyCardStage,
+  evaluateCardDelay
 } = require('../services/dailyTrackerService');
 
 const router = express.Router();
@@ -68,7 +70,8 @@ async function ensureWorkspaceMember(db, workspaceId, userId) {
 async function getUserActiveCards(db, workspaceId, userId) {
   return await db.query(
     `SELECT c.id, c.title, c.created_at, c.created_by, c.first_moved_or_assigned_at, c.due_date, c.list_id,
-            l.name AS list_name, l.board_id, b.name AS board_title,
+            c.todo_at, c.in_progress_at, c.review_at, c.updated_at, c.is_complete,
+            l.name AS list_name, l.is_done_list, l.board_id, b.name AS board_title,
             clt.is_long_task, clt.expected_finish_date, clt.last_noted_at
      FROM cards c
      JOIN card_members cm ON c.id = cm.card_id
@@ -86,6 +89,55 @@ async function getUserActiveCards(db, workspaceId, userId) {
      ORDER BY COALESCE(c.first_moved_or_assigned_at, c.created_at) ASC, c.id ASC`,
     [workspaceId, userId]
   );
+}
+
+/**
+ * Helper to fetch active cards where user is an assigner (or creator fallback if no assigners exist)
+ */
+async function getUserAssignerActiveCards(db, workspaceId, userId) {
+  return await db.query(
+    `SELECT DISTINCT c.id, c.title, c.created_at, c.created_by, c.first_moved_or_assigned_at, c.due_date, c.list_id,
+            c.todo_at, c.in_progress_at, c.review_at, c.updated_at, c.is_complete,
+            l.name AS list_name, l.is_done_list, l.board_id, b.name AS board_title
+     FROM cards c
+     JOIN lists l ON c.list_id = l.id
+     JOIN boards b ON l.board_id = b.id
+     LEFT JOIN card_assigners ca ON c.id = ca.card_id AND ca.user_id = ?
+     WHERE b.workspace_id = ?
+       AND (
+         ca.user_id IS NOT NULL
+         OR (c.created_by = ? AND NOT EXISTS (SELECT 1 FROM card_assigners ca2 WHERE ca2.card_id = c.id))
+       )
+       AND (c.is_complete = 0 OR c.is_complete IS NULL)
+       AND (c.is_archived = 0 OR c.is_archived IS NULL)
+       AND (l.is_archived = 0 OR l.is_archived IS NULL)
+       AND (b.is_archived = 0 OR b.is_archived IS NULL)
+       AND (l.is_done_list = 0 OR l.is_done_list IS NULL)
+       AND LOWER(TRIM(l.name)) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved', 'archive', 'archived')
+     ORDER BY COALESCE(c.review_at, c.updated_at, c.created_at) ASC, c.id ASC`,
+    [userId, workspaceId, userId]
+  );
+}
+
+async function fetchDelayReasonsForCards(db, cardIds) {
+  if (!Array.isArray(cardIds) || cardIds.length === 0) return [];
+  const placeholders = cardIds.map(() => '?').join(',');
+  try {
+    return await db.query(
+      `SELECT cdr.*, u.name AS user_name
+       FROM card_delay_reasons cdr
+       LEFT JOIN users u ON cdr.user_id = u.id
+       WHERE cdr.card_id IN (${placeholders})
+       ORDER BY cdr.created_at DESC, cdr.id DESC`,
+      cardIds
+    );
+  } catch (err) {
+    // Graceful fallback if migration 0056 hasn't been applied yet
+    if (err && (err.code === 'ER_NO_SUCH_TABLE' || /doesn't exist/i.test(err.message || ''))) {
+      return [];
+    }
+    throw err;
+  }
 }
 
 async function loadDailyUpdateWithItems(db, updateRow) {
@@ -177,20 +229,69 @@ router.get('/:id/daily-update/today', requireAuth, requirePermission('checkin.cr
       [workspaceId, req.user.id, todayStr]
     );
 
-    // Active cards
-    const rawCards = await getUserActiveCards(req.db, workspaceId, req.user.id);
+    // Active cards (assignee) & review cards (assigner)
+    const [rawCards, rawAssignerCards] = await Promise.all([
+      getUserActiveCards(req.db, workspaceId, req.user.id),
+      getUserAssignerActiveCards(req.db, workspaceId, req.user.id)
+    ]);
     const recentCutoffMs = now.getTime() - RECENTLY_ASSIGNED_HOURS * 60 * 60 * 1000;
 
+    // Today's update & yesterday's update
+    const [todayRow] = await req.db.query(
+      'SELECT * FROM daily_updates WHERE workspace_id = ? AND user_id = ? AND work_date = ?',
+      [workspaceId, req.user.id, todayStr]
+    );
+    const todayUpdate = await loadDailyUpdateWithItems(req.db, todayRow);
+
+    const blockedTodayCardIds = new Set(
+      (todayUpdate?.items || [])
+        .filter((it) => it.status === 'blocked' && it.note && String(it.note).trim().length > 0)
+        .map((it) => Number(it.card_id))
+    );
+
+    const allRelevantCardIds = Array.from(
+      new Set([...rawCards.map((c) => Number(c.id)), ...rawAssignerCards.map((c) => Number(c.id))])
+    );
+    const existingDelayReasons = await fetchDelayReasonsForCards(req.db, allRelevantCardIds);
+
+    const pendingAssigneeDelayCards = [];
     const cards = rawCards.map((c) => {
       const assignedTime = new Date(c.assigned_at || c.first_moved_or_assigned_at || c.created_at).getTime();
       const recentlyAssigned = assignedTime > recentCutoffMs;
       const longTaskCovered = isLongTaskCovered(c, todayStr, workingDays, holidays);
+      const delayEval = evaluateCardDelay({
+        card: c,
+        todayStr,
+        workingDays,
+        holidays,
+        existingDelayReasons,
+        blockedTodayCardIds
+      });
+
+      if (delayEval.needsReason && delayEval.responsibleRole === 'assignee') {
+        pendingAssigneeDelayCards.push({
+          id: c.id,
+          card_id: c.id,
+          title: c.title,
+          board_id: c.board_id,
+          board_title: c.board_title,
+          list_name: c.list_name,
+          due_date: c.due_date,
+          stage: delayEval.stage,
+          responsible_role: 'assignee',
+          delay_trigger: delayEval.delayTrigger,
+          days_late: delayEval.daysLate,
+          working_days_in_stage: delayEval.workingDaysInStage
+        });
+      }
+
       return {
         id: c.id,
         title: c.title,
         board_id: c.board_id,
         board_title: c.board_title,
         list_name: c.list_name,
+        stage: classifyCardStage(c.list_name, Boolean(c.is_done_list)),
         due_date: c.due_date,
         is_long_task: Boolean(c.is_long_task),
         expected_finish_date: c.expected_finish_date
@@ -200,16 +301,37 @@ router.get('/:id/daily-update/today', requireAuth, requirePermission('checkin.cr
           ? (typeof c.last_noted_at === 'string' ? c.last_noted_at.slice(0, 10) : new Date(c.last_noted_at).toISOString().slice(0, 10))
           : null,
         long_task_covered: longTaskCovered,
-        recently_assigned: recentlyAssigned
+        recently_assigned: recentlyAssigned,
+        delay_info: delayEval
       };
     });
 
-    // Today's update & yesterday's update
-    const [todayRow] = await req.db.query(
-      'SELECT * FROM daily_updates WHERE workspace_id = ? AND user_id = ? AND work_date = ?',
-      [workspaceId, req.user.id, todayStr]
-    );
-    const todayUpdate = await loadDailyUpdateWithItems(req.db, todayRow);
+    const pendingAssignerDelayCards = [];
+    for (const c of rawAssignerCards) {
+      const delayEval = evaluateCardDelay({
+        card: c,
+        todayStr,
+        workingDays,
+        holidays,
+        existingDelayReasons
+      });
+      if (delayEval.needsReason && delayEval.responsibleRole === 'assigner') {
+        pendingAssignerDelayCards.push({
+          id: c.id,
+          card_id: c.id,
+          title: c.title,
+          board_id: c.board_id,
+          board_title: c.board_title,
+          list_name: c.list_name,
+          due_date: c.due_date,
+          stage: delayEval.stage,
+          responsible_role: 'assigner',
+          delay_trigger: delayEval.delayTrigger,
+          days_late: delayEval.daysLate,
+          working_days_in_stage: delayEval.workingDaysInStage
+        });
+      }
+    }
 
     const [yesterdayRow] = await req.db.query(
       `SELECT * FROM daily_updates
@@ -267,7 +389,11 @@ router.get('/:id/daily-update/today', requireAuth, requirePermission('checkin.cr
       cards,
       today_update: todayUpdate,
       yesterday_update: yesterdayUpdate,
-      pending_reviews: pendingReviews
+      pending_reviews: pendingReviews,
+      pending_delay_reasons: {
+        assignee_cards: pendingAssigneeDelayCards,
+        assigner_cards: pendingAssignerDelayCards
+      }
     });
   } catch (err) {
     next(err);
@@ -818,6 +944,157 @@ router.post('/:id/daily-tracker/snooze', requireAuth, requirePermission('checkin
     });
 
     return res.json({ success: true, snoozed_date: todayStr, snoozed_until_date: untilStr });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5b. POST /api/workspaces/:id/daily-tracker/delay-reasons (Submit mandatory text delay reasons)
+// ---------------------------------------------------------------------------
+router.post('/:id/daily-tracker/delay-reasons', requireAuth, requirePermission('checkin.create'), trackerWriteLimiter, async (req, res, next) => {
+  const workspaceId = Number(req.params.id);
+  if (!workspaceId || workspaceId <= 0) {
+    return res.status(400).json({ error: { message: 'Invalid workspace ID', code: 'BAD_REQUEST' } });
+  }
+
+  try {
+    const isMember = await ensureWorkspaceMember(req.db, workspaceId, req.user.id);
+    if (!isMember) {
+      return res.status(403).json({ error: { message: 'Access denied to workspace', code: 'FORBIDDEN' } });
+    }
+
+    const rawItems = Array.isArray(req.body.items)
+      ? req.body.items
+      : req.body.card_id
+        ? [req.body]
+        : [];
+
+    if (rawItems.length === 0) {
+      return res.status(400).json({
+        error: { message: 'Please select at least one card to submit a delay reason.', code: 'BAD_REQUEST' }
+      });
+    }
+
+    const ws = await getWorkspaceSettings(req.db, workspaceId);
+    if (!ws) {
+      return res.status(404).json({ error: { message: 'Workspace not found', code: 'NOT_FOUND' } });
+    }
+    const { timezone, workingDays, holidays } = getWorkspaceCalendarConfig(ws.settings);
+    const { dateStr: todayStr } = getWorkspaceNowParts(timezone, new Date());
+
+    const saved = [];
+    for (const item of rawItems) {
+      const cardId = Number(item.card_id);
+      if (!cardId || cardId <= 0) {
+        return res.status(400).json({ error: { message: 'Invalid card_id.', code: 'BAD_REQUEST' } });
+      }
+
+      const reasonText = item.reason_text ? sanitizePlain(String(item.reason_text).trim()) : '';
+      if (!reasonText || reasonText.length < 3) {
+        return res.status(400).json({
+          error: { message: 'A written delay reason (at least 3 characters) is required.', code: 'DELAY_REASON_TEXT_REQUIRED' }
+        });
+      }
+      if (reasonText.length > MAX_NOTE_LEN) {
+        return res.status(400).json({
+          error: { message: `Delay reason cannot exceed ${MAX_NOTE_LEN} characters.`, code: 'NOTE_TOO_LONG' }
+        });
+      }
+
+      const reasonCategory = item.reason_category
+        ? sanitizePlain(String(item.reason_category).trim()).slice(0, 64)
+        : null;
+
+      const [card] = await req.db.query(
+        `SELECT c.id, c.title, c.created_at, c.created_by, c.first_moved_or_assigned_at, c.due_date,
+                c.todo_at, c.in_progress_at, c.review_at, c.updated_at, c.is_complete,
+                l.name AS list_name, l.is_done_list
+         FROM cards c
+         JOIN lists l ON c.list_id = l.id
+         JOIN boards b ON l.board_id = b.id
+         WHERE c.id = ? AND b.workspace_id = ?`,
+        [cardId, workspaceId]
+      );
+      if (!card) {
+        return res.status(404).json({ error: { message: `Card #${cardId} not found in this workspace.`, code: 'NOT_FOUND' } });
+      }
+
+      const stage = classifyCardStage(card.list_name, Boolean(card.is_done_list));
+      if (stage === 'done') {
+        return res.status(400).json({
+          error: { message: `Card #${cardId} is already completed.`, code: 'BAD_REQUEST' }
+        });
+      }
+
+      const responsibleRole = stage === 'review' ? 'assigner' : 'assignee';
+      if (responsibleRole === 'assignee') {
+        const [memberRow] = await req.db.query(
+          'SELECT 1 FROM card_members WHERE card_id = ? AND user_id = ?',
+          [cardId, req.user.id]
+        );
+        if (!memberRow) {
+          return res.status(403).json({
+            error: { message: `Only an assignee can submit an execution delay reason for card #${cardId}.`, code: 'FORBIDDEN' }
+          });
+        }
+      } else {
+        const [assignerRow] = await req.db.query(
+          `SELECT 1 FROM card_assigners WHERE card_id = ? AND user_id = ?
+           UNION
+           SELECT 1 FROM cards c WHERE c.id = ? AND c.created_by = ?
+             AND NOT EXISTS (SELECT 1 FROM card_assigners ca2 WHERE ca2.card_id = c.id)`,
+          [cardId, req.user.id, cardId, req.user.id]
+        );
+        if (!assignerRow) {
+          return res.status(403).json({
+            error: { message: `Only an assigner can submit a review delay reason for card #${cardId}.`, code: 'FORBIDDEN' }
+          });
+        }
+      }
+
+      const delayEval = evaluateCardDelay({
+        card,
+        todayStr,
+        workingDays,
+        holidays,
+        existingDelayReasons: []
+      });
+
+      const delayTrigger = delayEval.delayTrigger || 'aging_sla';
+      const dueDateSnapshot = delayEval.dueDateSnapshot || null;
+
+      const insertRes = await req.db.execute(
+        `INSERT INTO card_delay_reasons
+           (workspace_id, card_id, user_id, stage, responsible_role, delay_trigger, due_date_snapshot, reason_category, reason_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [workspaceId, cardId, req.user.id, stage, responsibleRole, delayTrigger, dueDateSnapshot, reasonCategory, reasonText]
+      );
+
+      saved.push({
+        id: insertRes.insertId,
+        card_id: cardId,
+        stage,
+        responsible_role: responsibleRole,
+        delay_trigger: delayTrigger,
+        due_date_snapshot: dueDateSnapshot,
+        reason_category: reasonCategory,
+        reason_text: reasonText
+      });
+
+      await auditService.record({
+        db: req.db,
+        actorUserId: req.user.id,
+        workspaceId,
+        category: 'card',
+        action: 'card.delay_reason_added',
+        entityType: 'card',
+        entityId: cardId,
+        meta: { stage, responsible_role: responsibleRole, delay_trigger: delayTrigger, reason_category: reasonCategory }
+      });
+    }
+
+    return res.status(201).json({ saved });
   } catch (err) {
     next(err);
   }

@@ -345,9 +345,149 @@ function isLongTaskCovered(longTaskRow, targetDateStr, workingDays, holidays) {
   return workingDaysSince <= 2; // 2 working days grace -> note required every 3rd working day
 }
 
+const DEFAULT_EXECUTION_SLA_WORKING_DAYS = 5;
+const DEFAULT_REVIEW_SLA_WORKING_DAYS = 2;
+
+function normalizeDateStr(val) {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const m = val.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : null;
+  }
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return val.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+/**
+ * Classifies a card's list into 'done' | 'review' | 'execution'.
+ */
+function classifyCardStage(listName, isDoneList = false) {
+  if (isDoneList) return 'done';
+  const name = String(listName || '').trim().toLowerCase();
+  if (['done', 'completed', 'complete', 'closed', 'finished', 'resolved', 'archive', 'archived'].includes(name)) {
+    return 'done';
+  }
+  if (
+    ['review', 'in review', 'in-review', 'qa', 'test', 'testing'].includes(name) ||
+    /\b(review|qa|testing)\b/i.test(name)
+  ) {
+    return 'review';
+  }
+  return 'execution';
+}
+
+/**
+ * Evaluates whether a card is late in its current stage and whether it still needs
+ * a mandatory delay reason from the responsible role ('assignee' or 'assigner').
+ * Works for both cards with due_date and legacy/no-due-date cards via working-day SLAs.
+ */
+function evaluateCardDelay({
+  card,
+  todayStr,
+  workingDays = [1, 2, 3, 4, 5],
+  holidays = [],
+  existingDelayReasons = [],
+  blockedTodayCardIds = new Set(),
+  executionSlaWorkingDays = DEFAULT_EXECUTION_SLA_WORKING_DAYS,
+  reviewSlaWorkingDays = DEFAULT_REVIEW_SLA_WORKING_DAYS
+}) {
+  if (!card || card.is_complete) {
+    return { isLate: false, needsReason: false, stage: 'done' };
+  }
+
+  const stage = classifyCardStage(card.list_name, Boolean(card.is_done_list));
+  if (stage === 'done') {
+    return { isLate: false, needsReason: false, stage: 'done' };
+  }
+
+  const responsibleRole = stage === 'review' ? 'assigner' : 'assignee';
+  const dueStr = normalizeDateStr(card.due_date);
+  const expectedFinishStr = card.is_long_task ? normalizeDateStr(card.expected_finish_date) : null;
+
+  let isLate = false;
+  let delayTrigger = null;
+  let daysLate = 0;
+  let workingDaysInStage = 0;
+
+  if (stage === 'review') {
+    const stageStart = card.review_at || card.updated_at || card.created_at;
+    workingDaysInStage = calculateWorkingDaysOpen(stageStart, todayStr, workingDays, holidays);
+    if (dueStr && todayStr > dueStr) {
+      isLate = true;
+      delayTrigger = 'due_date';
+      daysLate = Math.max(1, calculateWorkingDaysOpen(dueStr, todayStr, workingDays, holidays));
+    } else if (!dueStr && workingDaysInStage > reviewSlaWorkingDays) {
+      isLate = true;
+      delayTrigger = 'aging_sla';
+      daysLate = workingDaysInStage - reviewSlaWorkingDays;
+    }
+  } else {
+    const stageStart = card.in_progress_at || card.todo_at || card.first_moved_or_assigned_at || card.created_at;
+    workingDaysInStage = calculateWorkingDaysOpen(stageStart, todayStr, workingDays, holidays);
+    if (dueStr && todayStr > dueStr) {
+      isLate = true;
+      delayTrigger = 'due_date';
+      daysLate = Math.max(1, calculateWorkingDaysOpen(dueStr, todayStr, workingDays, holidays));
+    } else if (!dueStr && expectedFinishStr && todayStr > expectedFinishStr) {
+      isLate = true;
+      delayTrigger = 'due_date';
+      daysLate = Math.max(1, calculateWorkingDaysOpen(expectedFinishStr, todayStr, workingDays, holidays));
+    } else if (!dueStr && !expectedFinishStr && workingDaysInStage > executionSlaWorkingDays) {
+      isLate = true;
+      delayTrigger = 'aging_sla';
+      daysLate = workingDaysInStage - executionSlaWorkingDays;
+    }
+  }
+
+  if (!isLate) {
+    return {
+      isLate: false,
+      needsReason: false,
+      stage,
+      responsibleRole,
+      workingDaysInStage
+    };
+  }
+
+  const matchingReasons = (existingDelayReasons || []).filter(
+    (r) => Number(r.card_id) === Number(card.id) && r.stage === stage
+  );
+
+  let alreadyExplained = false;
+  if (delayTrigger === 'due_date') {
+    const targetDue = dueStr || expectedFinishStr;
+    alreadyExplained = matchingReasons.some((r) => {
+      const snap = normalizeDateStr(r.due_date_snapshot);
+      return snap && targetDue && snap === targetDue;
+    });
+  } else {
+    alreadyExplained = matchingReasons.some((r) => r.delay_trigger === 'aging_sla');
+  }
+
+  // If the assignee already explained a blocker today in Daily Tracker, don't force a duplicate reason
+  const blockedCovered = stage === 'execution' && blockedTodayCardIds && blockedTodayCardIds.has(Number(card.id));
+
+  return {
+    isLate: true,
+    needsReason: !alreadyExplained && !blockedCovered,
+    alreadyExplained: alreadyExplained || blockedCovered,
+    stage,
+    responsibleRole,
+    delayTrigger,
+    dueDateSnapshot: dueStr || expectedFinishStr || null,
+    daysLate,
+    workingDaysInStage,
+    latestReason: matchingReasons[0] || null
+  };
+}
+
 module.exports = {
   STATE_CODES,
   STATE_META,
+  DEFAULT_EXECUTION_SLA_WORKING_DAYS,
+  DEFAULT_REVIEW_SLA_WORKING_DAYS,
   computeMemberDailyState,
   getWorkspaceCalendarConfig,
   getWorkspaceNowParts,
@@ -360,5 +500,7 @@ module.exports = {
   notesAreSimilar,
   computeUpdateHash,
   computeSilentFlags,
-  isLongTaskCovered
+  isLongTaskCovered,
+  classifyCardStage,
+  evaluateCardDelay
 };
