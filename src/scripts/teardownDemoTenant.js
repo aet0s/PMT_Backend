@@ -34,7 +34,7 @@ function assertSafeLocalEnvironment() {
     process.env.DOMAIN || ''
   ].join(' ').toLowerCase();
 
-  const forbiddenPatterns = ['solarman.in', 'pmt.solarman.in', 'pmtmgmt.solarman.in'];
+  const forbiddenPatterns = ['solarman.in', 'meridian.solarman.in', 'pmt.solarman.in', 'pmtmgmt.solarman.in'];
   for (const pattern of forbiddenPatterns) {
     if (urlsToCheck.includes(pattern)) {
       throw new Error(

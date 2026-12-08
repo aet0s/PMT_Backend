@@ -70,13 +70,13 @@ function checkProdEnv(env = process.env) {
 
   // 6. CLIENT_URL & CORS_ORIGINS HTTPS Verification
   if (!env.CLIENT_URL) {
-    addError('CLIENT_URL', 'CLIENT_URL is missing', "Set CLIENT_URL to your public HTTPS frontend domain (e.g. 'https://pmt.solarman.in')");
+    addError('CLIENT_URL', 'CLIENT_URL is missing', "Set CLIENT_URL to your public HTTPS frontend domain (e.g. 'https://meridian.solarman.in')");
   } else if (!env.CLIENT_URL.trim().startsWith('https://')) {
     addError('CLIENT_URL', `Insecure protocol in '${env.CLIENT_URL}'`, "CLIENT_URL must use 'https://' in production");
   }
 
   if (!env.CORS_ORIGINS) {
-    addError('CORS_ORIGINS', 'CORS_ORIGINS is missing', "Set CORS_ORIGINS to comma-separated HTTPS allowed frontend origins (e.g. 'https://pmt.solarman.in')");
+    addError('CORS_ORIGINS', 'CORS_ORIGINS is missing', "Set CORS_ORIGINS to comma-separated HTTPS allowed frontend origins (e.g. 'https://meridian.solarman.in')");
   } else {
     const origins = env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
     for (const origin of origins) {

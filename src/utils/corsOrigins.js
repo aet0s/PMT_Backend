@@ -3,10 +3,12 @@
 require('dotenv').config();
 
 const PRODUCTION_DEFAULT_ALLOWED_ORIGINS = [
+  'https://meridian.solarman.in',
   'https://pmt.solarman.in'
 ];
 
 const DEVELOPMENT_DEFAULT_ALLOWED_ORIGINS = [
+  'https://meridian.solarman.in',
   'https://pmt.solarman.in',
   'http://localhost:5173',
   'http://127.0.0.1:5173',

@@ -3,7 +3,7 @@
  * Resolves cookie configuration for session and auth tokens.
  *
  * SameSite Architecture:
- * - Default: SameSite=Lax. In a cross-subdomain setup (e.g. pmt.solarman.in frontend
+ * - Default: SameSite=Lax. In a cross-subdomain setup (e.g. meridian.solarman.in frontend
  *   and pmtmgmt.solarman.in backend), both hosts share the same registrable domain ('solarman.in').
  *   Browsers classify them as Same-Site, meaning SameSite=Lax cookies are sent on top-level
  *   and same-site subresource requests with credentials: 'include'.

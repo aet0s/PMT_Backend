@@ -30,7 +30,7 @@ function validateEnv(env = process.env) {
       errors.push('JWT_SECRET is required and must be at least 32 characters in production');
     }
     if (!env.CLIENT_URL || !env.CLIENT_URL.startsWith('https://')) {
-      errors.push('CLIENT_URL is required and must start with https:// in production (e.g. https://pmt.solarman.in)');
+      errors.push('CLIENT_URL is required and must start with https:// in production (e.g. https://meridian.solarman.in)');
     }
   } else {
     if (!env.JWT_SECRET) {
