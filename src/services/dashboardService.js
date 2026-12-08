@@ -1,7 +1,7 @@
 // server/src/services/dashboardService.js
 // Role-aware dynamic dashboard data service for Meridian.
 
-const { sqlIsDone, sqlIsNotDone, sqlIsReviewListName } = require('./teamReportService');
+const { sqlIsDone, sqlIsNotDone, sqlIsReviewListName, classifyListStage } = require('./teamReportService');
 const { userHasPermission } = require('../middleware/permissions');
 
 function buildWeekDaysSkeleton() {
@@ -118,6 +118,9 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
     overdue: 0,
     due_this_week: 0,
     in_review: 0,
+    todo_count: 0,
+    in_progress_count: 0,
+    review_count: 0,
     awaiting_verification: 0
   };
   let topBoardsPersonal = [];
@@ -145,6 +148,27 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
       [uid, allBoardIds]
     );
 
+    const openStageRows = await db.query(
+      `SELECT DISTINCT c.id, l.name AS list_name, COALESCE(l.is_done_list, 0) AS is_done_list
+       FROM card_members cm
+       JOIN cards c ON cm.card_id = c.id AND c.is_archived = 0
+       JOIN lists l ON c.list_id = l.id
+       WHERE cm.user_id = ?
+         AND l.board_id IN (?)
+         AND ${sqlIsNotDone('c', 'l')}`,
+      [uid, allBoardIds]
+    );
+
+    let todoCount = 0;
+    let inProgressStageCount = 0;
+    let reviewStageCount = 0;
+    for (const row of openStageRows) {
+      const stage = classifyListStage(row.list_name, Boolean(row.is_done_list));
+      if (stage === 'todo') todoCount += 1;
+      else if (stage === 'review') reviewStageCount += 1;
+      else inProgressStageCount += 1;
+    }
+
     personalStats = {
       total_assigned: Number(pStatRow?.total_assigned || 0),
       completed: Number(pStatRow?.completed || 0),
@@ -152,6 +176,9 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
       overdue: Number(pStatRow?.overdue || 0),
       due_this_week: Number(pStatRow?.due_this_week || 0),
       in_review: Number(pStatRow?.in_review || 0),
+      todo_count: todoCount,
+      in_progress_count: inProgressStageCount,
+      review_count: reviewStageCount,
       awaiting_verification: 0
     };
 
