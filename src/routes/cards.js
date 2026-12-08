@@ -17,6 +17,11 @@ const { sanitizePlain } = require('../utils/sanitizer');
 const { logActivity } = require('../utils/activity');
 const { isCompanyOwner } = require('../utils/syncCompanyOwners');
 const auditService = require('../services/audit');
+const {
+  evaluateTransitionDelay,
+  getWorkspaceCalendarConfig,
+  getWorkspaceNowParts
+} = require('../services/dailyTrackerService');
 
 const router = express.Router();
 
@@ -29,7 +34,7 @@ function classifyListStage(list) {
   const name = String(list.name || '').trim().toLowerCase();
   if (['to do', 'todo', 'to-do', 'backlog'].includes(name)) return 'todo';
   if (['in progress', 'in-progress', 'doing', 'wip'].includes(name)) return 'in_progress';
-  if (['review', 'in review', 'in-review', 'qa'].includes(name)) return 'review';
+  if (['review', 'in review', 'in-review', 'qa', 'test', 'testing'].includes(name) || /\b(review|qa|testing)\b/i.test(name)) return 'review';
   if (list.is_done_list || ['done', 'completed', 'finished', 'closed'].includes(name)) return 'done';
   return null;
 }
@@ -1228,7 +1233,73 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
 
     await processOutbox(req.db, req.tenant?.id);
 
-    return res.json({ card: fullCard || updatedCard });
+    let delayReasonPrompt = null;
+    if (targetList && Number(oldCard.list_id) !== Number(list_id)) {
+      const sourceStage = classifyListStage({ name: oldCard.list_name, is_done_list: oldCard.is_done_list });
+      const targetStage = classifyListStage(targetList);
+
+      const isRelevantTransition =
+        ((sourceStage === 'todo' || sourceStage === 'in_progress') && targetStage === 'review') ||
+        (sourceStage === 'review' && (targetStage === 'in_progress' || targetStage === 'done'));
+
+      if (isRelevantTransition) {
+        try {
+          const [wsRow] = await req.db.query('SELECT settings FROM workspaces WHERE id = ?', [oldCard.workspace_id]);
+          const { timezone, workingDays, holidays } = getWorkspaceCalendarConfig(wsRow?.settings);
+          const { dateStr: todayStr } = getWorkspaceNowParts(timezone, new Date());
+
+          const [memberRows, assignerRows] = await Promise.all([
+            req.db.query('SELECT 1 FROM card_members WHERE card_id = ? AND user_id = ?', [cardId, req.user.id]),
+            req.db.query(
+              `SELECT 1 FROM card_assigners WHERE card_id = ? AND user_id = ?
+               UNION
+               SELECT 1 FROM cards c WHERE c.id = ? AND c.created_by = ?
+                 AND NOT EXISTS (SELECT 1 FROM card_assigners ca2 WHERE ca2.card_id = c.id)`,
+              [cardId, req.user.id, cardId, req.user.id]
+            )
+          ]);
+
+          let existingDelayReasons = [];
+          try {
+            existingDelayReasons = await req.db.query(
+              'SELECT * FROM card_delay_reasons WHERE card_id = ?',
+              [cardId]
+            );
+          } catch (tblErr) {
+            if (!(tblErr && (tblErr.code === 'ER_NO_SUCH_TABLE' || /doesn't exist/i.test(tblErr.message || '')))) {
+              throw tblErr;
+            }
+          }
+
+          const prompt = evaluateTransitionDelay({
+            oldCard,
+            sourceStage,
+            targetStage,
+            isAssignee: Array.isArray(memberRows) && memberRows.length > 0,
+            isAssigner: Array.isArray(assignerRows) && assignerRows.length > 0,
+            todayStr,
+            workingDays,
+            holidays,
+            existingDelayReasons
+          });
+
+          if (prompt && prompt.required) {
+            delayReasonPrompt = {
+              ...prompt,
+              workspace_id: oldCard.workspace_id
+            };
+          }
+        } catch (promptErr) {
+          // Non-blocking: card move already succeeded
+          console.error('[cards.js] Failed to evaluate transition delay prompt:', promptErr);
+        }
+      }
+    }
+
+    return res.json({
+      card: fullCard || updatedCard,
+      ...(delayReasonPrompt ? { delay_reason_prompt: delayReasonPrompt } : {})
+    });
   } catch (err) {
     next(err);
   }

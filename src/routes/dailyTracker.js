@@ -306,32 +306,8 @@ router.get('/:id/daily-update/today', requireAuth, requirePermission('checkin.cr
       };
     });
 
+    // Assigners are prompted on transition (Review -> In Progress / Done), not while cards sit in Review
     const pendingAssignerDelayCards = [];
-    for (const c of rawAssignerCards) {
-      const delayEval = evaluateCardDelay({
-        card: c,
-        todayStr,
-        workingDays,
-        holidays,
-        existingDelayReasons
-      });
-      if (delayEval.needsReason && delayEval.responsibleRole === 'assigner') {
-        pendingAssignerDelayCards.push({
-          id: c.id,
-          card_id: c.id,
-          title: c.title,
-          board_id: c.board_id,
-          board_title: c.board_title,
-          list_name: c.list_name,
-          due_date: c.due_date,
-          stage: delayEval.stage,
-          responsible_role: 'assigner',
-          delay_trigger: delayEval.delayTrigger,
-          days_late: delayEval.daysLate,
-          working_days_in_stage: delayEval.workingDaysInStage
-        });
-      }
-    }
 
     const [yesterdayRow] = await req.db.query(
       `SELECT * FROM daily_updates
@@ -1020,10 +996,12 @@ router.post('/:id/daily-tracker/delay-reasons', requireAuth, requirePermission('
         return res.status(404).json({ error: { message: `Card #${cardId} not found in this workspace.`, code: 'NOT_FOUND' } });
       }
 
-      const stage = classifyCardStage(card.list_name, Boolean(card.is_done_list));
-      if (stage === 'done') {
+      const currentStage = classifyCardStage(card.list_name, Boolean(card.is_done_list));
+      const requestedStage = item.stage === 'execution' || item.stage === 'review' ? item.stage : null;
+      const stage = requestedStage || (currentStage === 'done' ? null : currentStage);
+      if (!stage) {
         return res.status(400).json({
-          error: { message: `Card #${cardId} is already completed.`, code: 'BAD_REQUEST' }
+          error: { message: `Valid stage ('execution' or 'review') is required for card #${cardId}.`, code: 'BAD_REQUEST' }
         });
       }
 

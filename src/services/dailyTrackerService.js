@@ -412,16 +412,25 @@ function evaluateCardDelay({
   let workingDaysInStage = 0;
 
   if (stage === 'review') {
-    const stageStart = card.review_at || card.updated_at || card.created_at;
-    workingDaysInStage = calculateWorkingDaysOpen(stageStart, todayStr, workingDays, holidays);
-    if (dueStr && todayStr > dueStr) {
-      isLate = true;
-      delayTrigger = 'due_date';
-      daysLate = Math.max(1, calculateWorkingDaysOpen(dueStr, todayStr, workingDays, holidays));
-    } else if (!dueStr && workingDaysInStage > reviewSlaWorkingDays) {
+    if (!card.review_at) {
+      return {
+        isLate: false,
+        needsReason: false,
+        stage,
+        responsibleRole,
+        workingDaysInStage: 0
+      };
+    }
+    const reviewDateStr = normalizeDateStr(card.review_at);
+    workingDaysInStage = calculateWorkingDaysOpen(card.review_at, todayStr, workingDays, holidays);
+    if (workingDaysInStage > reviewSlaWorkingDays) {
       isLate = true;
       delayTrigger = 'aging_sla';
       daysLate = workingDaysInStage - reviewSlaWorkingDays;
+    } else if (dueStr && todayStr > dueStr && reviewDateStr && reviewDateStr <= dueStr) {
+      isLate = true;
+      delayTrigger = 'due_date';
+      daysLate = Math.max(1, calculateWorkingDaysOpen(dueStr, todayStr, workingDays, holidays));
     }
   } else {
     const stageStart = card.in_progress_at || card.todo_at || card.first_moved_or_assigned_at || card.created_at;
@@ -483,6 +492,127 @@ function evaluateCardDelay({
   };
 }
 
+/**
+ * Evaluates whether a card move requires a mandatory late-reason popup:
+ * 1) Assignee moves card from To Do / In Progress -> Review too late.
+ * 2) Assigner moves card from Review -> In Progress or Done too late.
+ */
+function evaluateTransitionDelay({
+  oldCard,
+  sourceStage,
+  targetStage,
+  isAssignee = false,
+  isAssigner = false,
+  todayStr,
+  workingDays = [1, 2, 3, 4, 5],
+  holidays = [],
+  existingDelayReasons = [],
+  executionSlaWorkingDays = DEFAULT_EXECUTION_SLA_WORKING_DAYS,
+  reviewSlaWorkingDays = DEFAULT_REVIEW_SLA_WORKING_DAYS
+}) {
+  if (!oldCard || !sourceStage || !targetStage || sourceStage === targetStage) {
+    return null;
+  }
+
+  const dueStr = normalizeDateStr(oldCard.due_date);
+
+  // Case 1: Assignee moves from To Do / In Progress -> Review too late
+  if ((sourceStage === 'todo' || sourceStage === 'in_progress') && targetStage === 'review') {
+    if (!isAssignee) return null;
+
+    const stageStart = oldCard.in_progress_at || oldCard.todo_at || oldCard.first_moved_or_assigned_at || oldCard.created_at;
+    const workingDaysInStage = calculateWorkingDaysOpen(stageStart, todayStr, workingDays, holidays);
+
+    let isLate = false;
+    let delayTrigger = null;
+    let daysLate = 0;
+
+    if (dueStr && todayStr > dueStr) {
+      isLate = true;
+      delayTrigger = 'due_date';
+      daysLate = Math.max(1, calculateWorkingDaysOpen(dueStr, todayStr, workingDays, holidays));
+    } else if (!dueStr && workingDaysInStage > executionSlaWorkingDays) {
+      isLate = true;
+      delayTrigger = 'aging_sla';
+      daysLate = workingDaysInStage - executionSlaWorkingDays;
+    }
+
+    if (!isLate) return null;
+
+    const matching = (existingDelayReasons || []).filter(
+      (r) => Number(r.card_id) === Number(oldCard.id) && r.stage === 'execution'
+    );
+    const alreadyExplained = delayTrigger === 'due_date'
+      ? matching.some((r) => normalizeDateStr(r.due_date_snapshot) === dueStr)
+      : matching.some((r) => r.delay_trigger === 'aging_sla');
+
+    if (alreadyExplained) return null;
+
+    return {
+      required: true,
+      card_id: oldCard.id,
+      card_title: oldCard.title,
+      stage: 'execution',
+      responsible_role: 'assignee',
+      from_stage: sourceStage,
+      to_stage: targetStage,
+      delay_trigger: delayTrigger,
+      due_date_snapshot: dueStr || null,
+      days_late: daysLate,
+      working_days_in_stage: workingDaysInStage
+    };
+  }
+
+  // Case 2: Assigner moves from Review -> In Progress or Done too late
+  if (sourceStage === 'review' && (targetStage === 'in_progress' || targetStage === 'done')) {
+    if (!isAssigner || !oldCard.review_at) return null;
+
+    const reviewDateStr = normalizeDateStr(oldCard.review_at);
+    const workingDaysInStage = calculateWorkingDaysOpen(oldCard.review_at, todayStr, workingDays, holidays);
+
+    let isLate = false;
+    let delayTrigger = null;
+    let daysLate = 0;
+
+    if (workingDaysInStage > reviewSlaWorkingDays) {
+      isLate = true;
+      delayTrigger = 'aging_sla';
+      daysLate = workingDaysInStage - reviewSlaWorkingDays;
+    } else if (dueStr && todayStr > dueStr && reviewDateStr && reviewDateStr <= dueStr) {
+      isLate = true;
+      delayTrigger = 'due_date';
+      daysLate = Math.max(1, calculateWorkingDaysOpen(dueStr, todayStr, workingDays, holidays));
+    }
+
+    if (!isLate) return null;
+
+    const matching = (existingDelayReasons || []).filter(
+      (r) => Number(r.card_id) === Number(oldCard.id) && r.stage === 'review'
+    );
+    const alreadyExplained = delayTrigger === 'due_date'
+      ? matching.some((r) => normalizeDateStr(r.due_date_snapshot) === dueStr)
+      : matching.some((r) => r.delay_trigger === 'aging_sla');
+
+    if (alreadyExplained) return null;
+
+    return {
+      required: true,
+      card_id: oldCard.id,
+      card_title: oldCard.title,
+      stage: 'review',
+      responsible_role: 'assigner',
+      from_stage: sourceStage,
+      to_stage: targetStage,
+      delay_trigger: delayTrigger,
+      due_date_snapshot: dueStr || null,
+      days_late: daysLate,
+      working_days_in_stage: workingDaysInStage
+    };
+  }
+
+  return null;
+}
+
 module.exports = {
   STATE_CODES,
   STATE_META,
@@ -502,5 +632,6 @@ module.exports = {
   computeSilentFlags,
   isLongTaskCovered,
   classifyCardStage,
-  evaluateCardDelay
+  evaluateCardDelay,
+  evaluateTransitionDelay
 };
