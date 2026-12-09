@@ -175,6 +175,11 @@ function getEventSummaryTitle(eventType) {
   return titleMap[eventType] || 'Meridian Notification';
 }
 
+function getClientBaseUrl() {
+  const raw = (process.env.CLIENT_URL || '').trim().replace(/\/+$/, '');
+  return raw || '';
+}
+
 /**
  * Builds FCM Web Push payload with privacy, TTL, tag, and deep links
  */
@@ -193,6 +198,8 @@ function buildPushPayload({ notification = {}, eventType, message, meta = {}, ct
   } else if (workspaceId) {
     targetUrl = `/w/${workspaceId}`;
   }
+  const clientBase = getClientBaseUrl();
+  const fullTargetUrl = clientBase ? `${clientBase}${targetUrl}` : targetUrl;
 
   // 2. Title & Body with pushShowDetails privacy enforcement
   const detailsEnabled = showDetails !== undefined ? Boolean(showDetails) : pushShowDetails !== false;
@@ -221,7 +228,7 @@ function buildPushPayload({ notification = {}, eventType, message, meta = {}, ct
       body
     },
     data: {
-      url: targetUrl,
+      url: fullTargetUrl,
       notification_id: notifId,
       event_type: String(eventType || '')
     },
@@ -237,13 +244,13 @@ function buildPushPayload({ notification = {}, eventType, message, meta = {}, ct
         badge: '/icons/icon-192.png',
         tag,
         data: {
-          url: targetUrl,
+          url: fullTargetUrl,
           notification_id: notifId,
           event_type: String(eventType || '')
         }
       },
       fcm_options: {
-        link: targetUrl
+        link: fullTargetUrl
       }
     }
   };
@@ -532,13 +539,16 @@ async function sendTestNotification(db, userId) {
     return { sent: 0, message: 'No active device subscriptions found for this user' };
   }
 
+  const clientBase = getClientBaseUrl();
+  const testTargetUrl = clientBase ? `${clientBase}/` : '/';
+
   const payload = {
     notification: {
       title: 'Test Notification',
       body: 'Push notifications are working properly on this device!'
     },
     data: {
-      url: '/',
+      url: testTargetUrl,
       notification_id: 'test',
       event_type: 'push.test'
     },
@@ -554,11 +564,11 @@ async function sendTestNotification(db, userId) {
         badge: '/icons/icon-192.png',
         tag: 'push-test-notification',
         data: {
-          url: '/'
+          url: testTargetUrl
         }
       },
       fcm_options: {
-        link: '/'
+        link: testTargetUrl
       }
     }
   };

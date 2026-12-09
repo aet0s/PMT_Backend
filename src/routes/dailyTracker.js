@@ -70,7 +70,7 @@ async function ensureWorkspaceMember(db, workspaceId, userId) {
 async function getUserActiveCards(db, workspaceId, userId) {
   return await db.query(
     `SELECT c.id, c.title, c.created_at, c.created_by, c.first_moved_or_assigned_at, c.due_date, c.list_id,
-            c.todo_at, c.in_progress_at, c.review_at, c.updated_at, c.is_complete,
+            c.todo_at, c.in_progress_at, c.review_at, c.is_complete,
             l.name AS list_name, l.is_done_list, l.board_id, b.name AS board_title,
             clt.is_long_task, clt.expected_finish_date, clt.last_noted_at
      FROM cards c
@@ -97,7 +97,7 @@ async function getUserActiveCards(db, workspaceId, userId) {
 async function getUserAssignerActiveCards(db, workspaceId, userId) {
   return await db.query(
     `SELECT DISTINCT c.id, c.title, c.created_at, c.created_by, c.first_moved_or_assigned_at, c.due_date, c.list_id,
-            c.todo_at, c.in_progress_at, c.review_at, c.updated_at, c.is_complete,
+            c.todo_at, c.in_progress_at, c.review_at, c.is_complete,
             l.name AS list_name, l.is_done_list, l.board_id, b.name AS board_title
      FROM cards c
      JOIN lists l ON c.list_id = l.id
@@ -114,7 +114,7 @@ async function getUserAssignerActiveCards(db, workspaceId, userId) {
        AND (b.is_archived = 0 OR b.is_archived IS NULL)
        AND (l.is_done_list = 0 OR l.is_done_list IS NULL)
        AND LOWER(TRIM(l.name)) NOT IN ('done', 'completed', 'complete', 'closed', 'finished', 'resolved', 'archive', 'archived')
-     ORDER BY COALESCE(c.review_at, c.updated_at, c.created_at) ASC, c.id ASC`,
+     ORDER BY COALESCE(c.review_at, c.first_moved_or_assigned_at, c.created_at) ASC, c.id ASC`,
     [userId, workspaceId, userId]
   );
 }
@@ -984,7 +984,7 @@ router.post('/:id/daily-tracker/delay-reasons', requireAuth, requirePermission('
 
       const [card] = await req.db.query(
         `SELECT c.id, c.title, c.created_at, c.created_by, c.first_moved_or_assigned_at, c.due_date,
-                c.todo_at, c.in_progress_at, c.review_at, c.updated_at, c.is_complete,
+                c.todo_at, c.in_progress_at, c.review_at, c.is_complete,
                 l.name AS list_name, l.is_done_list
          FROM cards c
          JOIN lists l ON c.list_id = l.id

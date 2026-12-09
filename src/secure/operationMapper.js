@@ -186,6 +186,9 @@ function mapUrlToOperation(rawUrl, rawMethod = 'GET', initialData = {}) {
   m = path.match(/^\/workspaces\/([^/]+)\/daily-tracker\/snooze$/);
   if (m && method === 'POST') return { operation: 'workspaces.daily_tracker.snooze', data: { ...mergedData, workspace_id: m[1] } };
 
+  m = path.match(/^\/workspaces\/([^/]+)\/daily-tracker\/delay-reasons$/);
+  if (m && method === 'POST') return { operation: 'workspaces.daily_tracker.delay_reasons', data: { ...mergedData, workspace_id: m[1] } };
+
   m = path.match(/^\/workspaces\/([^/]+)\/daily-tracker\/leave-today$/);
   if (m && method === 'POST') return { operation: 'workspaces.daily_tracker.leave_today', data: { ...mergedData, workspace_id: m[1] } };
 

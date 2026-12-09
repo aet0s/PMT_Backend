@@ -39,20 +39,29 @@ function classifyListStage(list) {
   return null;
 }
 
-async function checkIsManagerOrOwner(db, userId, workspaceId = null, boardId = null, tenant = null) {
-  if (!userId) return false;
+function normalizeRoleRank(roleName, explicitRank = 30) {
+  let rank = Number(explicitRank || 30);
+  const norm = String(roleName || '').trim().toLowerCase();
+  if (norm === 'owner' || norm === 'super admin') rank = 100;
+  else if (norm === 'admin') rank = Math.max(rank, 80);
+  else if (norm === 'project manager' || norm === 'project lead' || norm === 'pm') rank = Math.max(rank, 60);
+  else if (norm === 'team lead' || norm === 'team leader' || norm === 'tl' || norm === 'lead') rank = Math.max(rank, 50);
+  return rank;
+}
 
-  // 1. Authoritative Company Owner check (Owner can do anything)
+async function getUserEffectiveRoleInfo(db, userId, workspaceId = null, boardId = null, tenant = null) {
+  if (!userId) return { rank: 0, roleName: '', isOwner: false };
+
   const isOwner = await isCompanyOwner(db, userId);
-  if (isOwner) return true;
+  if (isOwner) return { rank: 100, roleName: 'Owner', isOwner: true };
 
-  // 2. Tenant owner check
-  if (tenant && Number(tenant.owner_id) === Number(userId)) return true;
+  if (tenant && Number(tenant.owner_id) === Number(userId)) {
+    return { rank: 100, roleName: 'Owner', isOwner: true };
+  }
 
   let callerRank = 30;
   let callerRoleName = '';
 
-  // 3. Check workspace role
   if (workspaceId) {
     const wsRows = await db.query(
       `SELECT wm.role_id, COALESCE(r.name, wm.role) as role_name, r.rank
@@ -63,18 +72,11 @@ async function checkIsManagerOrOwner(db, userId, workspaceId = null, boardId = n
     );
     if (wsRows.length > 0) {
       const wsRoleName = wsRows[0].role_name || '';
-      let wsRank = Number(wsRows[0].rank || 30);
-      const wsRoleNorm = wsRoleName.toLowerCase();
-      if (wsRoleNorm === 'owner' || wsRoleNorm === 'super admin') wsRank = 100;
-      else if (wsRoleNorm === 'admin') wsRank = Math.max(wsRank, 80);
-      else if (wsRoleNorm === 'project manager' || wsRoleNorm === 'project lead' || wsRoleNorm === 'pm') wsRank = Math.max(wsRank, 60);
-      else if (wsRoleNorm === 'team lead' || wsRoleNorm === 'team leader' || wsRoleNorm === 'tl' || wsRoleNorm === 'lead') wsRank = Math.max(wsRank, 50);
-      callerRank = wsRank;
+      callerRank = normalizeRoleRank(wsRoleName, wsRows[0].rank);
       callerRoleName = wsRoleName;
     }
   }
 
-  // 4. Check board role
   if (boardId) {
     const boardMemberRows = await db.query(
       `SELECT bm.role_id, bm.role as bm_role, r.name as role_name, r.rank
@@ -85,12 +87,7 @@ async function checkIsManagerOrOwner(db, userId, workspaceId = null, boardId = n
     );
     if (boardMemberRows.length > 0) {
       const bRoleName = boardMemberRows[0].role_name || boardMemberRows[0].bm_role || '';
-      let bRank = Number(boardMemberRows[0].rank || 30);
-      const bRoleNorm = bRoleName.toLowerCase();
-      if (bRoleNorm === 'owner' || bRoleNorm === 'super admin') bRank = 100;
-      else if (bRoleNorm === 'admin') bRank = Math.max(bRank, 80);
-      else if (bRoleNorm === 'project manager' || bRoleNorm === 'project lead' || bRoleNorm === 'pm') bRank = Math.max(bRank, 60);
-      else if (bRoleNorm === 'team lead' || bRoleNorm === 'team leader' || bRoleNorm === 'tl' || bRoleNorm === 'lead') bRank = Math.max(bRank, 50);
+      const bRank = normalizeRoleRank(bRoleName, boardMemberRows[0].rank);
       if (bRank > callerRank) {
         callerRank = bRank;
         callerRoleName = bRoleName;
@@ -98,8 +95,15 @@ async function checkIsManagerOrOwner(db, userId, workspaceId = null, boardId = n
     }
   }
 
-  const normalizedRole = String(callerRoleName || '').trim().toLowerCase();
-  return callerRank >= 50 || [
+  return { rank: callerRank, roleName: callerRoleName, isOwner: callerRank >= 100 };
+}
+
+async function checkIsManagerOrOwner(db, userId, workspaceId = null, boardId = null, tenant = null) {
+  if (!userId) return false;
+  const info = await getUserEffectiveRoleInfo(db, userId, workspaceId, boardId, tenant);
+  if (info.isOwner) return true;
+  const normalizedRole = String(info.roleName || '').trim().toLowerCase();
+  return info.rank >= 50 || [
     'owner',
     'super admin',
     'admin',
@@ -654,6 +658,39 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
       }
     }
 
+    // Description edit enforcement:
+    // Only card assigner(s) or roles strictly above the assigner's role can edit description.
+    // Assignees (not assigners and not above assigner role) can only view description.
+    if (description !== undefined && String(description || '') !== String(oldCard.description || '')) {
+      const callerInfo = await getUserEffectiveRoleInfo(req.db, req.user.id, oldCard.workspace_id, oldCard.board_id, req.tenant);
+      if (!callerInfo.isOwner) {
+        const assignerRows = await req.db.query(
+          'SELECT user_id FROM card_assigners WHERE card_id = ?',
+          [cardId]
+        );
+        const assignerIds = (assignerRows || []).map((r) => Number(r.user_id)).filter(Boolean);
+        const isCallerAssigner = assignerIds.includes(Number(req.user.id)) || (assignerIds.length === 0 && isCreator);
+        if (!isCallerAssigner) {
+          const referenceIds = assignerIds.length > 0
+            ? assignerIds
+            : (oldCard.created_by ? [Number(oldCard.created_by)] : []);
+          let maxAssignerRank = 30;
+          for (const aid of referenceIds) {
+            const aInfo = await getUserEffectiveRoleInfo(req.db, aid, oldCard.workspace_id, oldCard.board_id, req.tenant);
+            if (aInfo.rank > maxAssignerRank) maxAssignerRank = aInfo.rank;
+          }
+          if (callerInfo.rank <= maxAssignerRank) {
+            return res.status(403).json({
+              error: {
+                message: 'Only card assigners or roles above the assigner can edit the description. Assignees can only view it.',
+                code: 'FORBIDDEN'
+              }
+            });
+          }
+        }
+      }
+    }
+
     // Validate start_date and due_date logic
     const now = new Date();
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -991,7 +1028,9 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
         await logActivity(oldCard.board_id, cardId, req.user.id, 'moved_card', {
           title: updatedCard.title,
           from: oldCard.list_name,
-          to: newListName
+          to: newListName,
+          from_list_name: oldCard.list_name,
+          to_list_name: newListName
         }, tx);
         await notify(
           {
@@ -1086,9 +1125,15 @@ router.patch('/:id', requireAuth, requirePermissionForBody(async (req) => {
         );
       }
 
-      if (description !== undefined && description !== oldCard.description) {
+      if (description !== undefined && String(description || '') !== String(oldCard.description || '')) {
+        const stripHtml = (v) => String(v || '').replace(/<[^>]*>/g, '').trim();
+        const hadDesc = stripHtml(oldCard.description).length > 0;
+        const hasDesc = stripHtml(description).length > 0;
+        const changeType = !hadDesc && hasDesc ? 'added' : hadDesc && !hasDesc ? 'removed' : 'updated';
         await logActivity(oldCard.board_id, cardId, req.user.id, 'card_description_updated', {
-          card_title: updatedCard.title
+          card_title: updatedCard.title,
+          title: updatedCard.title,
+          change_type: changeType
         }, tx);
         await notify(
           {

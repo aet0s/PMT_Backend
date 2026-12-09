@@ -87,6 +87,14 @@ router.post('/subscriptions', requireAuth, requirePermission('notification.manag
       if (existing && existing.length > 0) subId = existing[0].id;
     }
 
+    // Deactivate any older tokens on the same device so stale origin/token registrations don't keep firing
+    await req.db.execute(
+      `UPDATE push_subscriptions
+       SET is_active = 0, revoked_at = NOW(3)
+       WHERE user_id = ? AND device_id = ? AND token_hash != ? AND is_active = 1`,
+      [req.user.id, effectiveDeviceId, tokenHash]
+    );
+
     // Record audit event
     try {
       await recordAudit({

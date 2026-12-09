@@ -781,6 +781,17 @@ registerOperation('workspaces.daily_tracker.snooze', {
   }
 });
 
+registerOperation('workspaces.daily_tracker.delay_reasons', {
+  permission: 'workspace.view',
+  schema: z.object({
+    workspace_id: z.coerce.number().positive()
+  }).passthrough(),
+  handler: async (ctx, data) => {
+    const { workspace_id, ...body } = data;
+    return await dispatchInternal(ctx, { method: 'POST', url: `/api/workspaces/${workspace_id}/daily-tracker/delay-reasons`, body });
+  }
+});
+
 registerOperation('workspaces.daily_tracker.leave_today', {
   permission: 'workspace.view',
   schema: z.object({
