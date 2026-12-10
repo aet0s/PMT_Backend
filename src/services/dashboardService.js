@@ -30,16 +30,32 @@ function buildWeekDaysSkeleton() {
   return { days, startDate: days[0].date };
 }
 
+const MAIN_ACTIVITY_TYPES = [
+  'created_card',
+  'copied_card',
+  'moved_card',
+  'marked_complete',
+  'card_completed',
+  'marked_incomplete',
+  'archived_card',
+  'card_archived',
+  'unarchived_card',
+  'card_restored',
+  'deleted_card',
+  'card_deleted'
+];
+
 function formatActivityText(row) {
   const type = (row.action_type || '').toLowerCase();
   const title = row.card_title ? `"${row.card_title}"` : 'a task';
   if (type === 'created_card') return `Created ${title}`;
+  if (type === 'copied_card') return `Copied ${title}`;
   if (type === 'marked_complete' || type === 'card_completed') return `Completed ${title}`;
+  if (type === 'marked_incomplete') return `Reopened ${title}`;
   if (type === 'moved_card') return `Moved ${title}`;
-  if (type === 'added_comment' || type === 'comment_added') return `Commented on ${title}`;
-  if (type === 'member_added' || type === 'assigned_member') return `Updated assignees on ${title}`;
-  if (type === 'updated_due_date') return `Updated due date on ${title}`;
-  if (type === 'card_archived') return `Archived ${title}`;
+  if (type === 'archived_card' || type === 'card_archived') return `Archived ${title}`;
+  if (type === 'unarchived_card' || type === 'card_restored') return `Restored ${title}`;
+  if (type === 'deleted_card' || type === 'card_deleted') return `Deleted ${title}`;
   return `Updated ${title}`;
 }
 
@@ -413,9 +429,10 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
        JOIN lists l ON c.list_id = l.id
        JOIN boards b ON l.board_id = b.id
        WHERE l.board_id IN (?)
+         AND al.action_type IN (?)
        ORDER BY al.created_at DESC
        LIMIT 6`,
-      [allBoardIds]
+      [allBoardIds, MAIN_ACTIVITY_TYPES]
     );
     personalRecentActivities = actRows.map((r) => ({
       id: Number(r.id),
@@ -555,9 +572,10 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
          JOIN lists l ON c.list_id = l.id
          JOIN boards b ON l.board_id = b.id
          WHERE l.board_id IN (?)
+           AND al.action_type IN (?)
          ORDER BY al.created_at DESC
          LIMIT 6`,
-        [scopeBoardIds]
+        [scopeBoardIds, MAIN_ACTIVITY_TYPES]
       );
       mgmtActivities = mActRows.map((r) => ({
         id: Number(r.id),
