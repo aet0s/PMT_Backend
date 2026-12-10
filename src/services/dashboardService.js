@@ -33,7 +33,6 @@ function buildWeekDaysSkeleton() {
 const MAIN_ACTIVITY_TYPES = [
   'created_card',
   'copied_card',
-  'moved_card',
   'marked_complete',
   'card_completed',
   'marked_incomplete',
