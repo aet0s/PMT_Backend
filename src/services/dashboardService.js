@@ -603,7 +603,7 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
     try {
       const [invRow] = await db.query(
         `SELECT COUNT(*) AS pending_invites
-         FROM invitations
+         FROM pending_invitations
          WHERE workspace_id = ? AND status = 'pending' AND (expires_at IS NULL OR expires_at > NOW())`,
         [wsId]
       );
@@ -614,17 +614,17 @@ async function computeWorkspaceDashboard(db, { userId, workspaceId, req = null }
 
     try {
       const checkinRows = await db.query(
-        `SELECT DISTINCT dc.user_id, dc.status, dc.blocker
-         FROM daily_checkins dc
-         JOIN workspace_members wm ON wm.user_id = dc.user_id AND wm.workspace_id = ? AND wm.status != 'deactivated'
-         WHERE DATE(dc.created_at) = CURDATE()`,
-        [wsId]
+        `SELECT DISTINCT du.user_id, du.status, du.summary_note
+         FROM daily_updates du
+         JOIN workspace_members wm ON wm.user_id = du.user_id AND wm.workspace_id = ? AND wm.status != 'deactivated'
+         WHERE du.workspace_id = ? AND du.work_date = CURDATE()`,
+        [wsId, wsId]
       );
       const updatedIds = new Set();
       const blockedIds = new Set();
       for (const ci of checkinRows) {
         updatedIds.add(Number(ci.user_id));
-        if (ci.status === 'blocked' || (ci.blocker && String(ci.blocker).trim())) {
+        if (ci.status === 'blocked') {
           blockedIds.add(Number(ci.user_id));
         }
       }

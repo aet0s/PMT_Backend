@@ -62,6 +62,21 @@ function buildAvatarSvg(m) {
   </svg>`;
 }
 
+const WORKSPACE_ICON_DEFS = {
+  eng: { bg1: '#2563EB', bg2: '#1D4ED8', symbol: `<rect x="44" y="44" width="40" height="40" rx="10" fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" stroke-width="4"/><path d="M56 60l6 6 12-12" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M36 64h8M84 64h8M64 36v8M64 84v8" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>` },
+  client: { bg1: '#4F46E5', bg2: '#4338CA', symbol: `<rect x="36" y="48" width="56" height="42" rx="10" fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" stroke-width="4"/><path d="M52 48v-6a6 6 0 016-6h12a6 6 0 016 6v6" stroke="#FFFFFF" stroke-width="4" fill="none"/><path d="M36 66h56" stroke="#FFFFFF" stroke-width="4"/>` },
+  ops: { bg1: '#0891B2', bg2: '#0E7490', symbol: `<path d="M64 32l26 10v20c0 16-11 28-26 34-15-6-26-18-26-34V42l26-10z" fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/><path d="M54 64l7 7 14-14" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` },
+  archive: { bg1: '#64748B', bg2: '#475569', symbol: `<rect x="36" y="42" width="56" height="14" rx="4" fill="rgba(255,255,255,0.25)" stroke="#FFFFFF" stroke-width="4"/><path d="M42 56v30a4 4 0 004 4h36a4 4 0 004-4V56" stroke="#FFFFFF" stroke-width="4" fill="none"/><path d="M56 70h16" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>` }
+};
+
+function buildWorkspaceIconSvg(def) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${def.bg1}"/><stop offset="100%" stop-color="${def.bg2}"/></linearGradient></defs>
+    <rect width="128" height="128" rx="28" fill="url(#g)"/>
+    ${def.symbol}
+  </svg>`;
+}
+
 async function renderAvatarsAndMockupsToPng() {
   let chromium;
   try {
@@ -76,6 +91,15 @@ async function renderAvatarsAndMockupsToPng() {
     const svg = buildAvatarSvg(m);
     await page.setContent(`<html><body style="margin:0;padding:0;background:transparent;">${svg}</body></html>`);
     avatarBuffers[m.key] = await page.screenshot({ type: 'png', omitBackground: true });
+  }
+
+  // Render crisp workspace icon PNGs
+  await page.setViewportSize({ width: 128, height: 128 });
+  const workspaceIcons = {};
+  for (const [key, def] of Object.entries(WORKSPACE_ICON_DEFS)) {
+    const svg = buildWorkspaceIconSvg(def);
+    await page.setContent(`<html><body style="margin:0;padding:0;background:transparent;">${svg}</body></html>`);
+    workspaceIcons[key] = await page.screenshot({ type: 'png', omitBackground: true });
   }
 
   // Also render a clean UI wireframe PNG attachment
@@ -106,7 +130,7 @@ async function renderAvatarsAndMockupsToPng() {
   `);
   const mockupPng = await page.screenshot({ type: 'png' });
   await browser.close();
-  return { avatarBuffers, mockupPng };
+  return { avatarBuffers, workspaceIcons, mockupPng };
 }
 
 function generateStrongPassword() {
@@ -214,10 +238,12 @@ async function seedDemoTenant({ reset = false } = {}) {
         const plainPassword = generateStrongPassword();
         const passwordHash = await bcrypt.hash(plainPassword, 10);
 
+        const isTester = m.key === 'qa1' ? 1 : 0;
+        const totpEnabled = ['admin', 'pm1'].includes(m.key) ? 1 : 0;
         const [uRes] = await tenantConn.execute(
-          `INSERT INTO users (name, email, password_hash, must_change_password, failed_login_attempts, timezone, locale, created_at)
-           VALUES (?, ?, ?, 0, 0, 'Asia/Kolkata', 'en-IN', DATE_SUB(NOW(), INTERVAL ? DAY))`,
-          [m.name, m.email, passwordHash, 68 - i * 2]
+          `INSERT INTO users (name, email, password_hash, must_change_password, failed_login_attempts, timezone, locale, is_tester, totp_enabled, totp_enrolled_at, created_at)
+           VALUES (?, ?, ?, 0, 0, 'Asia/Kolkata', 'en-IN', ?, ?, ?, DATE_SUB(NOW(), INTERVAL ? DAY))`,
+          [m.name, m.email, passwordHash, isTester, totpEnabled, totpEnabled ? new Date() : null, 68 - i * 2]
         );
         const userId = uRes.insertId;
 
@@ -248,12 +274,24 @@ async function seedDemoTenant({ reset = false } = {}) {
       const [sysRoles] = await tenantConn.query('SELECT id, name, rank FROM roles WHERE workspace_id IS NULL');
       const roleMap = new Map(sysRoles.map((r) => [r.name, r]));
 
-      // Create 3 Workspaces
+      // Create 3 Active Workspaces + 1 Archived Workspace (with custom icons & defaults)
       const baseSettings = {
         timezone: 'Asia/Kolkata',
         working_days: [1, 2, 3, 4, 5],
         cutoff_time: '18:00',
-        holidays: ['2026-01-26', '2026-08-15']
+        holidays: ['2026-01-26', '2026-08-15'],
+        workspace_defaults: {
+          wipLimitEnabled: true,
+          wipLimitMax: 5,
+          autoArchiveDays: '7',
+          taskEstimatesEnabled: true
+        },
+        project_defaults: {
+          wipLimitEnabled: true,
+          wipLimitMax: 5,
+          autoArchiveDays: '7',
+          taskEstimatesEnabled: true
+        }
       };
 
       const workspaceDefs = [
@@ -262,6 +300,7 @@ async function seedDemoTenant({ reset = false } = {}) {
           name: 'Product Engineering',
           description: 'Core platform architecture, API services, and mobile client releases.',
           settings: { ...baseSettings, icon: 'cpu', color: '#2563EB' },
+          isArchived: 0,
           members: ['owner', 'admin', 'pm1', 'lead1', 'lead2', 'dev1', 'dev2', 'qa1', 'viewer', 'auditor']
         },
         {
@@ -269,6 +308,7 @@ async function seedDemoTenant({ reset = false } = {}) {
           name: 'Client Delivery',
           description: 'Customer onboarding sprints, rollout milestones, and external stakeholder reviews.',
           settings: { ...baseSettings, icon: 'briefcase', color: '#4F46E5' },
+          isArchived: 0,
           members: ['owner', 'admin', 'pm2', 'lead1', 'dev1', 'qa1', 'guest', 'custom']
         },
         {
@@ -276,7 +316,16 @@ async function seedDemoTenant({ reset = false } = {}) {
           name: 'Operations and PMO',
           description: 'Quarterly governance reviews, security audits, and facilities coordination.',
           settings: { ...baseSettings, icon: 'shield', color: '#0E7490' },
+          isArchived: 0,
           members: ['owner', 'admin', 'pm1', 'pm2', 'viewer', 'auditor']
+        },
+        {
+          key: 'archive',
+          name: 'Q1 Archive Sandbox',
+          description: 'Completed Q1 migration milestones retained for compliance reference.',
+          settings: { ...baseSettings, icon: 'archive', color: '#64748B' },
+          isArchived: 1,
+          members: ['owner', 'admin']
         }
       ];
 
@@ -284,10 +333,23 @@ async function seedDemoTenant({ reset = false } = {}) {
       for (const w of workspaceDefs) {
         const [wRes] = await tenantConn.execute(
           `INSERT INTO workspaces (name, description, settings, is_archived, created_at)
-           VALUES (?, ?, ?, 0, DATE_SUB(NOW(), INTERVAL 68 DAY))`,
-          [w.name, w.description, JSON.stringify(w.settings)]
+           VALUES (?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL 68 DAY))`,
+          [w.name, w.description, JSON.stringify(w.settings), w.isArchived]
         );
-        wsIds[w.key] = wRes.insertId;
+        const wsId = wRes.insertId;
+        wsIds[w.key] = wsId;
+        if (rendered && rendered.workspaceIcons[w.key]) {
+          const iconSave = await storage.saveWorkspaceIcon(tenantId, wsId, {
+            buffer: rendered.workspaceIcons[w.key],
+            mimetype: 'image/png',
+            originalname: `${w.key}-icon.png`
+          });
+          const updatedSettings = { ...w.settings, icon_url: iconSave.file_url };
+          await tenantConn.execute(
+            'UPDATE workspaces SET icon_url = ?, settings = ? WHERE id = ?',
+            [iconSave.file_url, JSON.stringify(updatedSettings), wsId]
+          );
+        }
       }
 
       // Create Custom Role "Client Reviewer" in Client Delivery workspace
@@ -320,15 +382,18 @@ async function seedDemoTenant({ reset = false } = {}) {
         }
       }
 
-      // Create 7 Boards
+      // Create 9 Active Boards (3 per active workspace) + 1 Archived Board
       const boardDefs = [
-        { key: 'web', ws: 'eng', name: 'Website Revamp', bg: 'board-mist-blue', daysAgo: 62 },
-        { key: 'api', ws: 'eng', name: 'API Migration', bg: 'board-lavender', daysAgo: 56 },
-        { key: 'mobile', ws: 'eng', name: 'Mobile App Release', bg: 'board-sky', daysAgo: 48 },
-        { key: 'onboard', ws: 'client', name: 'Client Onboarding', bg: 'board-mint', daysAgo: 42 },
-        { key: 'portal', ws: 'client', name: 'Enterprise Portal Rollout', bg: 'board-sage', daysAgo: 35 },
-        { key: 'compliance', ws: 'ops', name: 'Quarterly Compliance Review', bg: 'board-sand', daysAgo: 30 },
-        { key: 'office', ws: 'ops', name: 'Office Move', bg: 'board-peach', daysAgo: 24 }
+        { key: 'web', ws: 'eng', name: 'Website Revamp', bg: 'board-mist-blue', daysAgo: 62, isArchived: 0 },
+        { key: 'api', ws: 'eng', name: 'API Migration', bg: 'board-lavender', daysAgo: 56, isArchived: 0 },
+        { key: 'mobile', ws: 'eng', name: 'Mobile App Release', bg: 'board-sky', daysAgo: 48, isArchived: 0 },
+        { key: 'onboard', ws: 'client', name: 'Client Onboarding', bg: 'board-mint', daysAgo: 42, isArchived: 0 },
+        { key: 'portal', ws: 'client', name: 'Enterprise Portal Rollout', bg: 'board-sage', daysAgo: 35, isArchived: 0 },
+        { key: 'success', ws: 'client', name: 'Customer Success Q4', bg: 'board-lavender', daysAgo: 28, isArchived: 0 },
+        { key: 'compliance', ws: 'ops', name: 'Quarterly Compliance Review', bg: 'board-sand', daysAgo: 30, isArchived: 0 },
+        { key: 'office', ws: 'ops', name: 'Office Move', bg: 'board-peach', daysAgo: 24, isArchived: 0 },
+        { key: 'soc2', ws: 'ops', name: 'SOC 2 & Security Readiness', bg: 'board-mist-blue', daysAgo: 20, isArchived: 0 },
+        { key: 'legacy', ws: 'eng', name: 'Legacy Monolith Sunset', bg: 'board-stone', daysAgo: 75, isArchived: 1 }
       ];
 
       const listNames = [
@@ -344,6 +409,7 @@ async function seedDemoTenant({ reset = false } = {}) {
         { name: 'Platform', color: 'blue' },
         { name: 'Security', color: 'purple' },
         { name: 'Urgent', color: 'rose' },
+        { name: 'Bug', color: 'rose' },
         { name: 'Release', color: 'green' },
         { name: 'Client', color: 'teal' },
         { name: 'Infra', color: 'amber' }
@@ -377,8 +443,8 @@ async function seedDemoTenant({ reset = false } = {}) {
         const wsId = wsIds[b.ws];
         const [bRes] = await tenantConn.execute(
           `INSERT INTO boards (workspace_id, name, background_color, is_archived, created_at)
-           VALUES (?, ?, ?, 0, DATE_SUB(NOW(), INTERVAL ? DAY))`,
-          [wsId, b.name, b.bg, b.daysAgo]
+           VALUES (?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL ? DAY))`,
+          [wsId, b.name, b.bg, b.isArchived || 0, b.daysAgo]
         );
         const boardId = bRes.insertId;
         boardIds[b.key] = boardId;
@@ -416,16 +482,22 @@ async function seedDemoTenant({ reset = false } = {}) {
           labelIds.push(lblRes.insertId);
         }
 
-        // 12 cards per board (84 total) spread over 8-10 weeks
+        // 12 active cards per board (2 in EVERY list) spread across current dates for Calendar & Kanban
         for (let cIdx = 0; cIdx < cardTemplates.length; cIdx++) {
-          const [baseTitle, desc, defaultListIdx] = cardTemplates[cIdx];
+          const [baseTitle, desc] = cardTemplates[cIdx];
           const listIdx = (cIdx + bIdx) % 6;
           const isDone = listIdx === 5;
-          const isArchived = cIdx === 11 && bIdx % 2 === 1;
+          const isArchived = b.isArchived === 1 ? 1 : 0;
           const createdDaysAgo = Math.max(2, b.daysAgo - cIdx * 4);
-          const dueOffset = listIdx === 4 ? -2 : (cIdx % 5) - 1; // mix of overdue, today, this week, later
+          // Spread due dates nicely around today (-3 to +12 days) so Calendar view is rich
+          const dueOffset = listIdx === 4 ? -2 : ((cIdx * 3 + bIdx) % 16) - 3;
           const dueDate = dateStrDaysAgo(-dueOffset);
           const startDate = dateStrDaysAgo(Math.min(createdDaysAgo, 7));
+
+          const isShowcaseCard = b.key === 'web' && cIdx === 0;
+          const richDesc = isShowcaseCard
+            ? `<p><strong>Objective:</strong> Execute zero-downtime MySQL primary/replica cutover for Northwind multi-tenant gateway v2.</p><ul><li>Verify replication lag &lt; 25ms across all tenant shards before DNS weight shift.</li><li>Drain active WebSocket pools gracefully with 45-second connection grace window.</li><li>Validate HMAC-SHA256 audit chain continuity immediately post-cutover.</li></ul><p><em>Acceptance criteria signed off by Engineering Lead and Security Architect.</em></p>`
+            : `<p>${desc}</p><ul><li>Verified acceptance criteria</li><li>Linked to ${b.name} milestone</li></ul>`;
 
           const [cRes] = await tenantConn.execute(
             `INSERT INTO cards (
@@ -437,7 +509,7 @@ async function seedDemoTenant({ reset = false } = {}) {
               listIds[listIdx],
               pm1Id,
               `${b.name.split(' ')[0]}: ${baseTitle}`,
-              `${desc}\n\n- Verified acceptance criteria\n- Linked to ${b.name} milestone`,
+              richDesc,
               (cIdx + 1) * 1000,
               dueDate,
               startDate,
@@ -445,41 +517,91 @@ async function seedDemoTenant({ reset = false } = {}) {
               listIdx >= 2 ? daysAgo(Math.max(1, createdDaysAgo - 2)) : null,
               listIdx >= 3 ? daysAgo(Math.max(0, createdDaysAgo - 3)) : null,
               isDone ? 1 : 0,
-              isDone ? daysAgo(Math.max(0, (bIdx + cIdx) % 14)) : null,
+              isDone ? daysAgo(Math.max(0, (bIdx + cIdx) % 6)) : null,
               isDone ? lead1Id : null,
               isDone ? 'Verified in staging and signed off by QA.' : null,
-              isArchived ? 1 : 0,
+              isArchived,
               daysAgo(createdDaysAgo),
               daysAgo(Math.max(1, createdDaysAgo - 1))
             ]
           );
           const cardId = cRes.insertId;
 
-          // Assign members (Owner + Team Member + Lead mix; never assign Viewer)
+          // Assigners (pm1 + owner on showcase card)
+          await tenantConn.execute(
+            'INSERT IGNORE INTO card_assigners (card_id, user_id) VALUES (?, ?)',
+            [cardId, pm1Id]
+          );
+          if (isShowcaseCard || cIdx % 3 === 0) {
+            await tenantConn.execute(
+              'INSERT IGNORE INTO card_assigners (card_id, user_id) VALUES (?, ?)',
+              [cardId, ownerId]
+            );
+          }
+
+          // Assign members (Owner + Team Member + Lead + QA mix; never assign Viewer)
           const assigneeKeys =
-            cIdx % 4 === 0 ? ['owner', 'dev1'] :
-            cIdx % 4 === 1 ? ['dev1', 'lead1'] :
-            cIdx % 4 === 2 ? ['dev2', 'pm1'] : ['owner', 'lead2'];
+            isShowcaseCard ? ['owner', 'dev1', 'lead1'] :
+            cIdx % 5 === 0 ? ['owner', 'dev1'] :
+            cIdx % 5 === 1 ? ['dev1', 'lead1'] :
+            cIdx % 5 === 2 ? ['dev2', 'qa1'] :
+            cIdx % 5 === 3 ? ['owner', 'lead2'] : ['qa1', 'dev2'];
           for (const aKey of assigneeKeys) {
             const aUser = userMap.get(aKey);
             await tenantConn.execute(
-              'INSERT INTO card_members (card_id, user_id, assigned_by_user_id) VALUES (?, ?, ?)',
+              'INSERT IGNORE INTO card_members (card_id, user_id, assigned_by_user_id) VALUES (?, ?, ?)',
               [cardId, aUser.id, pm1Id]
             );
           }
 
           if (!isDone && !isArchived && b.ws === 'eng') {
-            allCardsForTracker.push({ cardId, title: `${b.name.split(' ')[0]}: ${baseTitle}`, assigneeKeys });
+            allCardsForTracker.push({ cardId, title: `${b.name.split(' ')[0]}: ${baseTitle}`, assigneeKeys, listIdx, dueDate });
           }
 
-          // Label
+          // Labels (2 labels on showcase card; include Bug on select cards so Issues/ListView is populated)
           await tenantConn.execute(
-            'INSERT INTO card_labels (card_id, label_id) VALUES (?, ?)',
+            'INSERT IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)',
             [cardId, labelIds[(cIdx + bIdx) % labelIds.length]]
           );
+          if (cIdx === 2 || cIdx === 5 || cIdx === 9) {
+            const bugIdx = labelPalette.findIndex((lp) => lp.name === 'Bug');
+            if (bugIdx >= 0) {
+              await tenantConn.execute(
+                'INSERT IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)',
+                [cardId, labelIds[bugIdx]]
+              );
+            }
+          }
+          if (isShowcaseCard || cIdx % 3 === 0) {
+            await tenantConn.execute(
+              'INSERT IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)',
+              [cardId, labelIds[(cIdx + bIdx + 2) % labelIds.length]]
+            );
+          }
 
-          // Checklist on every 2nd card
-          if (cIdx % 2 === 0) {
+          // Activity log entries (powers Dashboard Recent Activities marquee & Card Activity!)
+          const cardTitleText = `${b.name.split(' ')[0]}: ${baseTitle}`;
+          await tenantConn.execute(
+            `INSERT INTO activity_log (board_id, card_id, user_id, action_type, meta_json, created_at)
+             VALUES (?, ?, ?, 'created_card', ?, ?)`,
+            [boardId, cardId, pm1Id, JSON.stringify({ title: cardTitleText }), daysAgo(Math.min(12, createdDaysAgo), 9)]
+          );
+          if (isDone) {
+            await tenantConn.execute(
+              `INSERT INTO activity_log (board_id, card_id, user_id, action_type, meta_json, created_at)
+               VALUES (?, ?, ?, 'marked_complete', ?, ?)`,
+              [boardId, cardId, lead1Id, JSON.stringify({ title: cardTitleText }), daysAgo(Math.max(0, (bIdx + cIdx) % 5), 16)]
+            );
+          } else if (cIdx % 4 === 0 && !isArchived) {
+            await tenantConn.execute(
+              `INSERT INTO activity_log (board_id, card_id, user_id, action_type, meta_json, created_at)
+               VALUES (?, ?, ?, 'copied_card', ?, ?)`,
+              [boardId, cardId, ownerId, JSON.stringify({ title: cardTitleText }), daysAgo(Math.max(1, cIdx % 5), 14)]
+            );
+          }
+
+          // Checklist on every 2nd card (2 checklists on showcase card)
+          if (cIdx % 2 === 0 || isShowcaseCard) {
             const [clRes] = await tenantConn.execute(
               'INSERT INTO checklists (card_id, title, position) VALUES (?, ?, 1000)',
               [cardId, 'Delivery Readiness']
@@ -494,10 +616,24 @@ async function seedDemoTenant({ reset = false } = {}) {
                 [clId, items[k], checked, (k + 1) * 1000, pm1Id, checked ? lead1Id : null, checked ? new Date() : null]
               );
             }
+            if (isShowcaseCard) {
+              const [clRes2] = await tenantConn.execute(
+                'INSERT INTO checklists (card_id, title, position) VALUES (?, ?, 2000)',
+                [cardId, 'Database Cutover Checks']
+              );
+              const cl2Items = ['Verify replica lag under 25ms', 'Validate rollback snapshot checksum'];
+              for (let k = 0; k < cl2Items.length; k++) {
+                await tenantConn.execute(
+                  `INSERT INTO checklist_items (checklist_id, text, is_checked, position, created_by, ticked_by, ticked_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                  [clRes2.insertId, cl2Items[k], k === 0 ? 1 : 0, (k + 1) * 1000, ownerId, k === 0 ? ownerId : null, k === 0 ? new Date() : null]
+                );
+              }
+            }
           }
 
-          // Threaded comments with @mentions on every 3rd card
-          if (cIdx % 3 === 0) {
+          // Threaded comments with @mentions on every 3rd card + showcase card
+          if (cIdx % 3 === 0 || isShowcaseCard) {
             const [cm1] = await tenantConn.execute(
               `INSERT INTO comments (card_id, user_id, body, created_at)
                VALUES (?, ?, ?, DATE_SUB(NOW(), INTERVAL 2 DAY))`,
@@ -508,26 +644,73 @@ async function seedDemoTenant({ reset = false } = {}) {
                VALUES (?, ?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL 1 DAY))`,
               [cardId, ownerId, cm1.insertId, cm1.insertId, 'Looks solid — verified the checklist and staging metrics.']
             );
+            if (isShowcaseCard) {
+              await tenantConn.execute(
+                `INSERT INTO comments (card_id, user_id, body, created_at)
+                 VALUES (?, ?, ?, DATE_SUB(NOW(), INTERVAL 4 HOUR))`,
+                [cardId, dev1Id, `@${TEAM_MEMBERS[2].name} connection pool drain tests passed at 0% dropped requests.`]
+              );
+            }
           }
 
-          // Attachments on first two cards of Board 1 & Board 2
-          if (bIdx < 2 && cIdx < 2 && rendered) {
-            const isPdf = cIdx === 1;
-            const fileBuf = isPdf ? buildMinimalPdfBuffer('Northwind Architecture Spec') : rendered.mockupPng;
-            const fileName = isPdf ? 'northwind-architecture-spec.pdf' : 'gateway-architecture-preview.png';
-            const mime = isPdf ? 'application/pdf' : 'image/png';
-            const savedAtt = await storage.save({
-              buffer: fileBuf,
-              mimetype: mime,
-              originalname: fileName,
-              size: fileBuf.length
-            }, cardId, tenantId);
-            await tenantConn.execute(
-              `INSERT INTO attachments (card_id, uploaded_by_user_id, file_name, file_url, file_type, file_size_bytes, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-              [cardId, lead1Id, fileName, savedAtt.file_url, mime, fileBuf.length]
-            );
+          // Attachments on showcase card & first two cards of Board 1 & Board 2
+          if (((bIdx < 2 && cIdx < 2) || isShowcaseCard) && rendered) {
+            const filesToAttach = isShowcaseCard
+              ? [
+                  { buf: rendered.mockupPng, name: 'gateway-architecture-preview.png', mime: 'image/png' },
+                  { buf: buildMinimalPdfBuffer('Northwind Cutover Runbook'), name: 'northwind-cutover-runbook.pdf', mime: 'application/pdf' }
+                ]
+              : [
+                  cIdx === 1
+                    ? { buf: buildMinimalPdfBuffer('Northwind Architecture Spec'), name: 'northwind-architecture-spec.pdf', mime: 'application/pdf' }
+                    : { buf: rendered.mockupPng, name: 'gateway-architecture-preview.png', mime: 'image/png' }
+                ];
+            for (const f of filesToAttach) {
+              const savedAtt = await storage.save({
+                buffer: f.buf,
+                mimetype: f.mime,
+                originalname: f.name,
+                size: f.buf.length
+              }, cardId, tenantId);
+              await tenantConn.execute(
+                `INSERT INTO attachments (card_id, uploaded_by_user_id, file_name, file_url, file_type, file_size_bytes, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+                [cardId, lead1Id, f.name, savedAtt.file_url, f.mime, f.buf.length]
+              );
+            }
           }
+        }
+
+        // Add 1 dedicated archived card on first 3 active boards so ArchivePage -> Archived Tasks is rich without thinning lists
+        if (!b.isArchived && bIdx < 3) {
+          const [archRes] = await tenantConn.execute(
+            `INSERT INTO cards (
+              list_id, created_by, title, description, position, due_date, start_date,
+              todo_at, in_progress_at, review_at, is_complete, completed_at, completed_by,
+              completion_note, is_archived, created_at, first_moved_or_assigned_at
+            ) VALUES (?, ?, ?, ?, 99000, ?, ?, ?, ?, ?, 1, ?, ?, ?, 1, ?, ?)`,
+            [
+              listIds[5],
+              pm1Id,
+              `${b.name.split(' ')[0]}: Decommission legacy webhook relay`,
+              '<p>Archived after successful cutover to the v2 event bus.</p>',
+              dateStrDaysAgo(4),
+              dateStrDaysAgo(14),
+              daysAgo(14),
+              daysAgo(11),
+              daysAgo(7),
+              daysAgo(5),
+              lead1Id,
+              'Completed and archived automatically per 7-day policy.',
+              daysAgo(15),
+              daysAgo(14)
+            ]
+          );
+          await tenantConn.execute(
+            `INSERT INTO activity_log (board_id, card_id, user_id, action_type, meta_json, created_at)
+             VALUES (?, ?, ?, 'archived_card', ?, ?)`,
+            [boardId, archRes.insertId, ownerId, JSON.stringify({ title: `${b.name.split(' ')[0]}: Decommission legacy webhook relay` }), daysAgo(2, 17)]
+          );
         }
       }
 
@@ -611,35 +794,134 @@ async function seedDemoTenant({ reset = false } = {}) {
         );
       }
 
-      // Audit events & notifications
-      const auditSamples = [
-        { action: 'role.created', category: 'role', entityType: 'role', label: 'Client Reviewer', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorRole: 'Owner' },
-        { action: 'member.role_updated', category: 'member', entityType: 'member', label: 'Ritu Sharma → Client Reviewer', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorRole: 'Owner' },
-        { action: 'card.moved', category: 'card', entityType: 'card', label: 'Website: Finalize zero-downtime cutover', actor: lead1Id, actorName: TEAM_MEMBERS[4].name, actorRole: 'Team Lead' },
-        { action: 'checkin.submitted', category: 'checkin', entityType: 'daily_update', label: 'Blocked on ingress rate-limiter', actor: dev1Id, actorName: TEAM_MEMBERS[6].name, actorRole: 'Team Member' },
-        { action: 'workspace.settings_updated', category: 'workspace', entityType: 'workspace', label: 'Product Engineering (Asia/Kolkata)', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorRole: 'Owner' }
-      ];
-      for (let i = 0; i < auditSamples.length; i++) {
-        const a = auditSamples[i];
+      // Card delay reasons (for realistic Daily Tracker delay tracking)
+      if (allCardsForTracker.length >= 2) {
         await tenantConn.execute(
-          `INSERT INTO audit_events (
-            event_uid, occurred_at, workspace_id, actor_user_id, actor_type, actor_name, actor_role,
-            action, category, entity_type, entity_label, outcome, severity, source
-          ) VALUES (?, DATE_SUB(NOW(), INTERVAL ? HOUR), ?, ?, 'user', ?, ?, ?, ?, ?, ?, 'success', 'info', 'api')`,
-          [crypto.randomUUID(), i * 3 + 1, engWsId, a.actor, a.actorName, a.actorRole, a.action, a.category, a.entityType, a.label]
+          `INSERT INTO card_delay_reasons (workspace_id, card_id, user_id, stage, responsible_role, delay_trigger, due_date_snapshot, reason_category, reason_text)
+           VALUES (?, ?, ?, 'execution', 'assignee', 'aging_sla', ?, 'Blocked on dependency', 'Waiting on upstream ingress rate-limiter approval from infrastructure team.')`,
+          [engWsId, allCardsForTracker[0].cardId, dev1Id, allCardsForTracker[0].dueDate]
+        );
+        await tenantConn.execute(
+          `INSERT INTO card_delay_reasons (workspace_id, card_id, user_id, stage, responsible_role, delay_trigger, due_date_snapshot, reason_category, reason_text)
+           VALUES (?, ?, ?, 'review', 'assigner', 'due_date', ?, 'Needs client / lead input', 'Scheduled security walkthrough with compliance reviewer prior to sign-off.')`,
+          [engWsId, allCardsForTracker[1].cardId, pm1Id, allCardsForTracker[1].dueDate]
         );
       }
 
-      const notifSamples = [
-        { type: 'mention', eventType: 'comment.mentioned', msg: 'Arjun Verma mentioned you on Website: Finalize zero-downtime cutover plan', actor: lead1Id, read: 0 },
-        { type: 'blocker', eventType: 'daily_tracker.blocked', msg: 'Kabir Malhotra reported a blocker in Product Engineering Daily Tracker', actor: dev1Id, read: 0 },
-        { type: 'card_completed', eventType: 'card.completed', msg: 'Priya Iyer completed Mobile: Standardize error boundary telemetry', actor: userMap.get('lead2').id, read: 1 }
+      // Pending & accepted invitations (populates Company Members -> Invitations tab)
+      const invSamples = [
+        { email: 'aanya.singh@northwind-demo.example.com', wsId: engWsId, roleName: 'Team Member', status: 'pending', daysLeft: 6 },
+        { email: 'rohit.bhatia@northwind-demo.example.com', wsId: wsIds.client, roleName: 'Team Lead', status: 'pending', daysLeft: 5 },
+        { email: 'claire.morgan@clientpartner.example.com', wsId: wsIds.client, roleName: 'Guest', status: 'pending', daysLeft: 4 },
+        { email: 'dev.neha@northwind-demo.example.com', wsId: engWsId, roleName: 'Team Member', status: 'accepted', daysLeft: -10 }
       ];
-      for (const nf of notifSamples) {
+      for (const inv of invSamples) {
+        const rId = roleMap.get(inv.roleName)?.id || null;
+        const tok = crypto.randomBytes(24).toString('hex');
+        const [iRes] = await tenantConn.execute(
+          `INSERT INTO pending_invitations (email, workspace_id, invited_by_user_id, token, role_id, status, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? DAY), DATE_SUB(NOW(), INTERVAL 2 DAY))`,
+          [inv.email, inv.wsId, ownerId, tok, rId, inv.status, inv.daysLeft]
+        );
+        if (inv.wsId === engWsId) {
+          await tenantConn.execute(
+            'INSERT IGNORE INTO invitation_boards (invitation_id, board_id) VALUES (?, ?)',
+            [iRes.insertId, boardIds.web]
+          );
+        }
+      }
+
+      // Realistic multi-device active sessions for Owner (populates Account -> Active Sessions)
+      const demoSessions = [
+        { device: 'Safari 18 · macOS Sequoia', ip: '103.21.124.18', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', hoursAgo: 2 },
+        { device: 'Chrome 131 · Android 15 (Pixel 9)', ip: '49.36.182.91', ua: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36', hoursAgo: 14 },
+        { device: 'Microsoft Edge · Windows 11 Workstation', ip: '103.21.124.42', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0', hoursAgo: 36 }
+      ];
+      for (const ds of demoSessions) {
+        const sId = crypto.randomUUID();
+        const famId = crypto.randomUUID();
+        const rHash = crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex');
         await tenantConn.execute(
-          `INSERT INTO notifications (user_id, type, event_type, workspace_id, actor_user_id, message, is_read, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
-          [ownerId, nf.type, nf.eventType, engWsId, nf.actor, nf.msg, nf.read]
+          `INSERT INTO sessions (id, user_id, refresh_token_hash, family_id, device_info, ip_address, user_agent, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY), DATE_SUB(NOW(), INTERVAL ? HOUR))`,
+          [sId, ownerId, rHash, famId, ds.device, ds.ip, ds.ua, ds.hoursAgo]
+        );
+      }
+
+      // Auth audit log entries (populates Settings -> Activity & Security Log and Account Activity)
+      const authAuditSamples = [
+        { user: ownerId, email: TEAM_MEMBERS[0].email, event: 'LOGIN_SUCCESS', ip: '103.21.124.18', meta: { device: 'Chrome · Windows 11', method: 'password' }, hoursAgo: 1 },
+        { user: userMap.get('admin').id, email: TEAM_MEMBERS[1].email, event: '2FA_ENROLLED', ip: '103.21.124.22', meta: { method: 'totp' }, hoursAgo: 8 },
+        { user: pm1Id, email: TEAM_MEMBERS[2].email, event: '2FA_LOGIN_SUCCESS', ip: '103.21.124.35', meta: { method: 'totp' }, hoursAgo: 18 },
+        { user: ownerId, email: TEAM_MEMBERS[0].email, event: 'NEW_DEVICE_SESSION', ip: '49.36.182.91', meta: { deviceInfo: 'Chrome 131 · Android 15' }, hoursAgo: 26 },
+        { user: dev1Id, email: TEAM_MEMBERS[6].email, event: 'PASSWORD_UPDATED', ip: '103.21.124.51', meta: { scope: 'self' }, hoursAgo: 48 }
+      ];
+      for (const aa of authAuditSamples) {
+        await tenantConn.execute(
+          `INSERT INTO auth_audit_log (user_id, email, event_type, ip_address, user_agent, metadata, created_at)
+           VALUES (?, ?, ?, ?, 'Mozilla/5.0', ?, DATE_SUB(NOW(), INTERVAL ? HOUR))`,
+          [aa.user, aa.email, aa.event, aa.ip, JSON.stringify(aa.meta), aa.hoursAgo]
+        );
+      }
+
+      // Hash-chained Audit events & Notifications
+      const auditService = require('../services/audit');
+      const auditSamples = [
+        { action: 'workspace.settings_updated', category: 'workspace', entityType: 'workspace', entityId: engWsId, label: 'Product Engineering (Auto-archive 7d)', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorEmail: TEAM_MEMBERS[0].email, actorRole: 'Owner', meta: { timezone: 'Asia/Kolkata', auto_archive_days: 7 } },
+        { action: 'role.created', category: 'role', entityType: 'role', entityId: customRoleId, label: 'Client Reviewer', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorEmail: TEAM_MEMBERS[0].email, actorRole: 'Owner', meta: { role_name: 'Client Reviewer' } },
+        { action: 'member.role_updated', category: 'member', entityType: 'member', entityId: userMap.get('custom').id, label: 'Ritu Sharma → Client Reviewer', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorEmail: TEAM_MEMBERS[0].email, actorRole: 'Owner', targetUserId: userMap.get('custom').id, targetUserName: TEAM_MEMBERS[12].name, meta: { old_role: 'Viewer', new_role: 'Client Reviewer' } },
+        { action: 'card.moved', category: 'card', entityType: 'card', entityId: allCardsForTracker[0]?.cardId || 1, label: 'Website: Finalize zero-downtime database cutover plan', actor: lead1Id, actorName: TEAM_MEMBERS[4].name, actorEmail: TEAM_MEMBERS[4].email, actorRole: 'Team Lead', boardId: boardIds.web, meta: { from_list_name: 'To Do', to_list_name: 'In Progress' } },
+        { action: 'card.description_updated', category: 'card', entityType: 'card', entityId: allCardsForTracker[0]?.cardId || 1, label: 'Website: Finalize zero-downtime database cutover plan', actor: pm1Id, actorName: TEAM_MEMBERS[2].name, actorEmail: TEAM_MEMBERS[2].email, actorRole: 'Project Manager', boardId: boardIds.web, meta: { change_type: 'updated' } },
+        { action: 'card.assignee_added', category: 'card', entityType: 'card', entityId: allCardsForTracker[0]?.cardId || 1, label: 'Website: Finalize zero-downtime database cutover plan', actor: pm1Id, actorName: TEAM_MEMBERS[2].name, actorEmail: TEAM_MEMBERS[2].email, actorRole: 'Project Manager', targetUserId: dev1Id, targetUserName: TEAM_MEMBERS[6].name, boardId: boardIds.web, meta: {} },
+        { action: 'comment.created', category: 'comment', entityType: 'card', entityId: allCardsForTracker[0]?.cardId || 1, label: 'Website: Finalize zero-downtime database cutover plan', actor: lead1Id, actorName: TEAM_MEMBERS[4].name, actorEmail: TEAM_MEMBERS[4].email, actorRole: 'Team Lead', boardId: boardIds.web, meta: {} },
+        { action: 'attachment.created', category: 'attachment', entityType: 'card', entityId: allCardsForTracker[0]?.cardId || 1, label: 'Website: Finalize zero-downtime database cutover plan', actor: lead1Id, actorName: TEAM_MEMBERS[4].name, actorEmail: TEAM_MEMBERS[4].email, actorRole: 'Team Lead', boardId: boardIds.web, meta: { file_name: 'gateway-architecture-preview.png' } },
+        { action: 'checklist_item.toggled', category: 'checklist', entityType: 'card', entityId: allCardsForTracker[0]?.cardId || 1, label: 'Website: Finalize zero-downtime database cutover plan', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorEmail: TEAM_MEMBERS[0].email, actorRole: 'Owner', boardId: boardIds.web, meta: { is_checked: true } },
+        { action: 'checkin.submitted', category: 'checkin', entityType: 'daily_update', label: 'Blocked on ingress rate-limiter', actor: dev1Id, actorName: TEAM_MEMBERS[6].name, actorEmail: TEAM_MEMBERS[6].email, actorRole: 'Team Member', meta: { status: 'blocked' } },
+        { action: 'card.completed', category: 'card', entityType: 'card', entityId: allCardsForTracker[1]?.cardId || 2, label: 'Website: Audit OAuth token rotation and session expiry', actor: userMap.get('lead2').id, actorName: TEAM_MEMBERS[5].name, actorEmail: TEAM_MEMBERS[5].email, actorRole: 'Team Lead', boardId: boardIds.web, meta: {} },
+        { action: 'auth.login', category: 'auth', entityType: 'user', entityId: ownerId, label: 'Ananya Deshmukh', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorEmail: TEAM_MEMBERS[0].email, actorRole: 'Owner', meta: { method: 'password' } },
+        { action: 'workspace.auto_archive', category: 'workspace', entityType: 'workspace', entityId: engWsId, label: 'Product Engineering', actor: ownerId, actorName: TEAM_MEMBERS[0].name, actorEmail: TEAM_MEMBERS[0].email, actorRole: 'Owner', meta: { archived_count: 3, days: 7 } }
+      ];
+      for (const a of auditSamples) {
+        await auditService.record({
+          db: tenantDbWrapper,
+          action: a.action,
+          category: a.category,
+          entityType: a.entityType,
+          entityId: a.entityId || null,
+          entityLabel: a.label,
+          workspaceId: engWsId,
+          boardId: a.boardId || null,
+          cardId: a.entityType === 'card' ? a.entityId : null,
+          actorUserId: a.actor,
+          actorName: a.actorName,
+          actorEmail: a.actorEmail,
+          actorRole: a.actorRole,
+          targetUserId: a.targetUserId || null,
+          targetUserName: a.targetUserName || null,
+          ipAddress: '103.21.124.18',
+          outcome: 'success',
+          severity: 'info',
+          source: 'live',
+          meta: a.meta || {},
+          bypassCoalesce: true
+        });
+      }
+
+      const notifSamples = [
+        { type: 'mention', eventType: 'comment.mention', cardId: allCardsForTracker[0]?.cardId || null, boardId: boardIds.web, wsId: engWsId, msg: 'Arjun Verma mentioned you on "Website: Finalize zero-downtime database cutover plan"', actor: lead1Id, read: 0 },
+        { type: 'blocker', eventType: 'daily_tracker.blocked', cardId: allCardsForTracker[0]?.cardId || null, boardId: boardIds.web, wsId: engWsId, msg: 'Kabir Malhotra reported a blocker in Product Engineering Daily Tracker', actor: dev1Id, read: 0 },
+        { type: 'review_requested', eventType: 'card.submitted_for_review', cardId: allCardsForTracker[1]?.cardId || null, boardId: boardIds.web, wsId: engWsId, msg: 'Neha Kapoor submitted "Website: Build responsive Kanban column keyboard navigation" for your review', actor: dev2Id, read: 0 },
+        { type: 'card_assigned', eventType: 'card.assigned', cardId: allCardsForTracker[0]?.cardId || null, boardId: boardIds.api, wsId: engWsId, msg: 'Meera Nair assigned you to "API: Finalize zero-downtime database cutover plan"', actor: pm1Id, read: 0 },
+        { type: 'attachment', eventType: 'attachment.created', cardId: allCardsForTracker[0]?.cardId || null, boardId: boardIds.web, wsId: engWsId, msg: 'Arjun Verma attached northwind-cutover-runbook.pdf to Website Revamp', actor: lead1Id, read: 1 },
+        { type: 'card_completed', eventType: 'card.completed', cardId: null, boardId: boardIds.mobile, wsId: engWsId, msg: 'Priya Iyer completed "Mobile: Standardize error boundary telemetry payloads"', actor: userMap.get('lead2').id, read: 1 },
+        { type: 'leave', eventType: 'leave.approved', cardId: null, boardId: null, wsId: engWsId, msg: 'Siddharth Rao requested scheduled annual leave for today', actor: userMap.get('qa1').id, read: 1 }
+      ];
+      for (let i = 0; i < notifSamples.length; i++) {
+        const nf = notifSamples[i];
+        await tenantConn.execute(
+          `INSERT INTO notifications (user_id, type, event_type, card_id, board_id, workspace_id, actor_user_id, message, is_read, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL ? MINUTE))`,
+          [ownerId, nf.type, nf.eventType, nf.cardId, nf.boardId, nf.wsId, nf.actor, nf.msg, nf.read, i * 28 + 5]
         );
       }
 
